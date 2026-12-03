@@ -93,9 +93,10 @@ def localize(receiver_locations, tdoas, algorithm, speed_of_sound):
     """
     # check that there are enough receivers to localize the event
     ndim = len(receiver_locations[0])
-    if len(receiver_locations) < ndim + 1:
+    min_receivers = ndim + 2 if algorithm == "gillette" else ndim + 1
+    if len(receiver_locations) < min_receivers:
         warnings.warn(
-            f"Only {len(receiver_locations)} receivers. Need at least {ndim+1} to localize in {ndim} dimensions."
+            f"Only {len(receiver_locations)} receivers. Need at least {min_receivers} to localize in {ndim} dimensions with {algorithm}."
         )
         return None
     if algorithm == "soundfinder":
@@ -114,12 +115,16 @@ def localize(receiver_locations, tdoas, algorithm, speed_of_sound):
 def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
     """
     Use a least squares optimizer to perform TDOA localization on a sound event, based on a set of TDOA times and receiver locations.
+
+    The initial guess for the source location is the Gillette algorithm solution,
+    if there are at least ndim + 2 receivers, otherwise a centroid of the receivers is used as the initial guess.
+
     Args:
         receiver_locations: a list of [x,y,z] locations for each receiver
             locations should be in meters, e.g., the UTM coordinate system.
-        arrival_times: a list of TDOA times (onset times) for each recorder
-            The first receiver is the reference receiver, with arrival time 0.
-        speed of sound: speed of sound in m/s
+        arrival_times: a list of TDOA (time difference of arrival) for each recorder
+            Whichever receiver has TDOA~0 is considered the reference receiver.
+        speed_of_sound: speed of sound in m/s
     Returns:
         The solution (x,y,z) in meters. In the same number of dimensions as the receiver locations.
     """
@@ -142,7 +147,7 @@ def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
     ref_receiver = np.argmin(abs(arrival_times))
     ordered_receivers = np.roll(receiver_locations, -ref_receiver, axis=0)
     ordered_tdoas = np.roll(arrival_times, -ref_receiver, axis=0)
-    # define the function to minimize, i..e. the TDOA residuals
+    # define the function to minimize, i.e. the TDOA residuals
 
     def fun(x, ordered_receivers, ordered_tdoas):
         # calculate the predicted TDOAs for each receiver
@@ -195,18 +200,19 @@ def soundfinder_localize(
           locations should be in meters, e.g., the UTM coordinate system.
         arrival_times: a list of TDOA times (onset times) for each recorder
           The times should be in seconds.
-        speed of sound: speed of sound in m/s
+        speed_of_sound: speed of sound in m/s
         invert_alg: what inversion algorithm to use (only 'gps' is implemented)
+            [default: 'gps']
         center: whether to center recorders before computing localization
           result. Computes localization relative to centered plot, then
           translates solution back to original recorder locations.
-          (For behavior of original Sound Finder, use True)
+          (For behavior of original Sound Finder, use True) [default: True]
         pseudo: whether to use the pseudorange error (True) or
           sum of squares discrepancy (False) to pick the solution to return
-          (For behavior of original Sound Finder, use False. However,
-          in initial tests, pseudorange error appears to perform better.)
+          (For behavior of original Sound Finder, use False.) [default: False]
+          The pseudorange criterion assumes TDOAs relative to the nearest receiver, so it picks the wrong root otherwise.
     Returns:
-        The solution (x,y,z) in meters.
+        The solution (x,y,z) in meters (or (x,y) in 2D).
 
     [1]  Wilson, David R., Matthew Battiston, John Brzustowski, and Daniel J. Mennill.
     “Sound Finder: A New Software Approach for Localizing Animals Recorded with a Microphone Array.”
@@ -266,23 +272,14 @@ def soundfinder_localize(
         except np.linalg.LinAlgError as err:
             # for 'gps' algorithm, simply fail
             # if invert_alg == "gps":
-            warnings.warn("4")
             if "Singular matrix" in str(err):
-                warnings.warn("5")
                 warnings.warn(
                     "Singular matrix. Were recorders linear or on same plane? Exiting with NaN outputs",
                     UserWarning,
                 )
                 return [[np.nan]] * (dim)
             else:
-                warnings.warn("6")
                 raise
-
-            # for 'special' algorithm: Fall back to lstsq algorithm
-            # elif invert_alg == "special":  #
-            #     warnings.warn("7")
-            #     Bplus_e = np.linalg.lstsq(B, e, rcond=None)[0]
-            #     Bplus_a = np.linalg.lstsq(B, a, rcond=None)[0]
 
         else:  # inversion of the matrix succeeded
             # B+ is inverse(B_transpose*B) * B_transpose
@@ -360,6 +357,10 @@ def soundfinder_localize(
 def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
     """
     Uses the Gillette and Silverman [1] localization algorithm to localize a sound event from a set of TDOAs.
+
+    Note: unlike least squares and soundfinder, Gillette only works with at least dim+2 receivers
+    (4 for 2D, 5 for 3D). This function raises a ValueError if there are not enough receivers.
+
     Args:
         receiver_locations: a list of [x,y] or [x,y,z] locations for each receiver
             locations should be in meters, e.g., the UTM coordinate system.
@@ -367,13 +368,23 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
             The times should be in seconds.
         speed_of_sound: speed of sound in m/s
     Returns:
-        coords: a tuple of (x,y,z) coordinates of the sound source
+        coords: ndarray of (x,y,z) coordinates of the sound source
 
 
     Algorithm from:
     [1] M. D. Gillette and H. F. Silverman, "A Linear Closed-Form Algorithm for Source Localization
     From Time-Differences of Arrival," IEEE Signal Processing Letters
     """
+    # make sure our inputs follow consistent format
+    receiver_locations = np.array(receiver_locations).astype("float64")
+    arrival_times = np.array(arrival_times).astype("float64")
+
+    # We use the number of provided receiver location dimensions as the number of dimensions in which to perform localization
+    dim = receiver_locations.shape[1]
+    if len(receiver_locations) < dim + 2:
+        raise ValueError(
+            f"Gillette localization requires at least {dim + 2} receivers, but only {len(receiver_locations)} were provided."
+        )
 
     # check that these delays are with reference to one receiver (the reference receiver).
     # We do this by checking that one of the arrival times is within float precision
@@ -384,10 +395,6 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
             " time must be 0 (corresponding to arrival at the reference receiver) None of your "
             "TDOAs are zero. Please check your arrival_times."
         )
-
-    # make sure our inputs follow consistent format
-    receiver_locations = np.array(receiver_locations).astype("float64")
-    arrival_times = np.array(arrival_times).astype("float64")
 
 
     # reorder so the reference receiver (arrival time 0) comes first
