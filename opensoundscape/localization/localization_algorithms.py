@@ -168,7 +168,7 @@ def soundfinder_localize(
     speed_of_sound,
     invert_alg="gps",  # options: 'gps'
     center=True,  # True for original Sound Finder behavior
-    pseudo=True,  # False for original Sound Finder
+    pseudo=False,  # False for original Sound Finder
 ):
     """
     Use the soundfinder algorithm to perform TDOA localization on a sound event
