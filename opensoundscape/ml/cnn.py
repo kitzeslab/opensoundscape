@@ -1561,7 +1561,7 @@ class SpectrogramClassifier(SpectrogramModule):
         finally:
             for name in runtime_attributes:
                 self.__dict__[name] = runtime_state[name]
-        model_copy.__dict__.pop("logger", None)
+        model_copy.logger = None
         for name in runtime_attributes - {"logger"}:
             model_copy.__dict__.pop(name, None)
 
