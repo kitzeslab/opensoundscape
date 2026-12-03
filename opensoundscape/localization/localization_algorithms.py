@@ -55,7 +55,7 @@ def lorentz_ip(u, v=None):
         c = [1, 1, 1, -1]
         return sum([u[i] * v[i] * c[i] for i in range(len(u))])
 
-    return ValueError(f"length of x should be 3 or 4, was{len(u)}")
+    raise ValueError(f"length of x should be 3 or 4, was{len(u)}")
 
 
 def travel_time(source, receiver, speed_of_sound):
