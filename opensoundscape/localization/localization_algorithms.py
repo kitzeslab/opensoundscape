@@ -151,10 +151,20 @@ def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
         predicted_tdoas = np.array(time_of_flight) - time_of_flight[0]
 
         # calculate the difference between the predicted and observed TDOAs (i.e. TDOA residuals)
-        return np.array(predicted_tdoas) - ordered_tdoas
-
-    # initial guess for the source location is the mean of the receiver locations
-    x0 = np.mean(ordered_receivers, axis=0)
+        # multiply by speed of sound so residuals are in meters rather than seconds:
+        # least_squares' default tolerances (1e-8) are too loose for residuals of ~1e-3 s,
+        # which makes it stop early, far from the solution
+        return (np.array(predicted_tdoas) - ordered_tdoas) * speed_of_sound
+    
+    # initial guess: closed-form Gillette solution if it is well-determined
+    # (needs at least dim+2 receivers); otherwise the receiver centroid
+    n_receivers, dim = ordered_receivers.shape
+    if n_receivers >= dim + 2:
+        x0 = gillette_localize(ordered_receivers, ordered_tdoas, speed_of_sound)
+    else:
+        x0 = np.mean(ordered_receivers, axis=0)
+    if not np.all(np.isfinite(x0)):
+        x0 = np.mean(ordered_receivers, axis=0)
 
     # run the optimization
     res = least_squares(fun, x0, args=(ordered_receivers, ordered_tdoas))
