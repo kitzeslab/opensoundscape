@@ -1,8 +1,11 @@
 """Logging interfaces and helpers for exporting content."""
 
-import inspect
+import json
 from abc import ABC, abstractmethod
+from datetime import datetime
 from functools import wraps
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Any
 import warnings
 
@@ -21,20 +24,21 @@ class BaseLogger(ABC):
     def log(self, metrics: dict[str, Any], step: int | None = None, **kwargs) -> None:
         """Log a mapping of metric names to values."""
 
+    def update_config(self, values: dict[str, Any]) -> None:
+        """Update run configuration when the logger supports it."""
+
+    def log_samples(self, name: str, dataset, **kwargs) -> None:
+        """Log a sample table when the logger supports tables."""
+
+    def log_predictions(self, scores, model) -> None:
+        """Log prediction tables when the logger supports them."""
+
     def finish(self, model=None, stage=None, **kwargs) -> None:
         """Finish a model operation."""
 
 
-def _is_wandb_session(logger):
-    config = getattr(logger, "config", None)
-    return (
-        callable(getattr(logger, "log", None))
-        and callable(getattr(logger, "watch", None))
-        and callable(getattr(config, "update", None))
-    )
-
-
 def _module_hook_mappings(model):
+    """Snapshot hook IDs so logger cleanup can leave user hooks untouched."""
     if model is None or not hasattr(model, "network"):
         return []
 
@@ -66,6 +70,7 @@ def _module_hook_mappings(model):
 
 
 def _new_hook_mappings(model, previous_mappings):
+    """Find hooks added since a snapshot, including hooks on parameters."""
     previous = {
         (id(owner), attribute): hook_ids
         for owner, attribute, hook_ids in previous_mappings
@@ -81,170 +86,165 @@ def _new_hook_mappings(model, previous_mappings):
     ]
 
 
-class _LoggerAdapter:
-    def __init__(self, logger):
-        self.logger = logger
-        self.is_wandb = _is_wandb_session(logger)
-        self._depth = 0
-        self._model = None
-        self._stage = None
+class FileLogger(BaseLogger):
+    """Append timestamped metric records to a text file."""
+
+    def __init__(self, log_file):
+        self.log_file = Path(log_file)
+
+    def log(self, metrics, step=None, **kwargs):
+        record = dict(metrics)
+        if step is not None:
+            record.setdefault("step", step)
+        record.update(kwargs)
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        with self.log_file.open("a", encoding="utf-8") as file:
+            file.write(f"{timestamp} {json.dumps(record, default=str)}\n")
+
+
+class WandBLogger(BaseLogger):
+    """Log OpenSoundscape metrics, sample tables, and model hooks to W&B."""
+
+    def __init__(
+        self,
+        run,
+        *,
+        watch_freq=10,
+        log_graph=False,
+        n_preview_samples=8,
+        top_samples_classes=None,
+        n_top_samples=3,
+        gradcam=True,
+    ):
+        if not callable(getattr(run, "log", None)):
+            raise TypeError("run must provide a callable .log() method")
+        self.run = run
+        self.watch_freq = watch_freq
+        self.log_graph = log_graph
+        self.n_preview_samples = n_preview_samples
+        self.top_samples_classes = top_samples_classes
+        self.n_top_samples = n_top_samples
+        self.gradcam = gradcam
         self._hook_mappings = []
         self._watch_requested = False
 
-    def setup(self, model=None, stage=None):
-        if self._depth:
-            self._depth += 1
+    def setup(self, model=None, stage=None, **kwargs):
+        if model is not None and hasattr(model, "_generate_wandb_config"):
+            self.update_config(model._generate_wandb_config())
+        if stage != "train" or self.watch_freq is None:
             return
 
-        self._depth = 1
-        self._model = model
-        self._stage = stage
-        if self.is_wandb:
-            if hasattr(model, "_generate_wandb_config"):
-                self.update_config(model._generate_wandb_config())
-            if stage == "train" and hasattr(model, "wandb_logging"):
-                log_freq = model.wandb_logging["watch_freq"]
-                if log_freq is not None:
-                    previous_mappings = _module_hook_mappings(model)
-                    self._watch_requested = True
-                    try:
-                        self.logger.watch(
-                            model.network,
-                            log="all",
-                            log_freq=log_freq,
-                            log_graph=model.wandb_logging["log_graph"],
-                        )
-                    finally:
-                        self._hook_mappings = _new_hook_mappings(
-                            model, previous_mappings
-                        )
-        elif isinstance(self.logger, BaseLogger):
-            self.logger.setup(model=model, stage=stage)
+        previous_mappings = _module_hook_mappings(model)
+        self._watch_requested = True
+        try:
+            self.run.watch(
+                model.network,
+                log="all",
+                log_freq=self.watch_freq,
+                log_graph=self.log_graph,
+            )
+        except Exception:
+            self._hook_mappings = _new_hook_mappings(model, previous_mappings)
+            self._remove_watch_hooks(model)
+            raise
+        else:
+            self._hook_mappings = _new_hook_mappings(model, previous_mappings)
 
     def update_config(self, values):
-        if self.is_wandb:
-            self.logger.config.update(values)
+        config = getattr(self.run, "config", None)
+        if config is not None and callable(getattr(config, "update", None)):
+            config.update(values)
 
     def log(self, metrics, step=None, **kwargs):
-        if self.logger is None:
-            return
+        self.run.log(metrics, step=step, **kwargs)
 
-        method = self.logger.log
-        if self.is_wandb:
-            method(metrics, **kwargs)
-            return
+    def log_samples(self, name, dataset, **kwargs):
+        self.log(
+            {
+                name: wandb_table(
+                    dataset,
+                    n=self.n_preview_samples,
+                    **kwargs,
+                )
+            }
+        )
 
-        try:
-            parameters = inspect.signature(method).parameters.values()
-            accepts_step = any(
-                parameter.name == "step"
-                or parameter.kind == inspect.Parameter.VAR_KEYWORD
-                for parameter in parameters
+    def log_predictions(self, scores, model):
+        from opensoundscape.ml.datasets import AudioFileDataset
+
+        classes = self.top_samples_classes
+        if classes is None:
+            classes = model.classes[:5]
+        for class_name in classes:
+            top_samples = scores.nlargest(n=self.n_top_samples, columns=[class_name])
+            dataset = AudioFileDataset(
+                samples=top_samples,
+                preprocessor=model.preprocessor,
+                bypass_augmentations=True,
             )
-        except (TypeError, ValueError):
-            accepts_step = False
+            self.log_samples(
+                f"Top_scoring_{class_name.replace(' ', '_')}",
+                dataset,
+                classes_to_extract=[class_name],
+                drop_labels=True,
+                gradcam_model=model if self.gradcam else None,
+            )
 
-        if accepts_step:
-            method(metrics, step=step, **kwargs)
-        else:
-            payload = metrics if step is None else {**metrics, "step": step}
-            method(payload)
-
-    def _unwatch(self):
-        if not self._watch_requested:
-            return
-
+    def _remove_watch_hooks(self, model):
         try:
-            unwatch = getattr(self.logger, "unwatch", None)
+            unwatch = getattr(self.run, "unwatch", None)
             if callable(unwatch):
-                try:
-                    parameters = inspect.signature(unwatch).parameters.values()
-                    accepts_model = any(
-                        parameter.kind
-                        in (
-                            inspect.Parameter.POSITIONAL_ONLY,
-                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                            inspect.Parameter.VAR_POSITIONAL,
-                        )
-                        for parameter in parameters
-                    )
-                except (TypeError, ValueError):
-                    accepts_model = True
-                if accepts_model:
-                    unwatch(self._model.network)
-                else:
-                    unwatch()
+                unwatch(model.network)
         finally:
             for owner, attribute, hook_ids in self._hook_mappings:
                 hooks = getattr(owner, attribute, None)
                 if isinstance(hooks, dict):
                     for hook_id in hook_ids:
                         hooks.pop(hook_id, None)
-
-    def finish(self, model=None, stage=None):
-        if self._depth == 0:
-            return
-
-        self._depth -= 1
-        if self._depth:
-            return
-
-        model = self._model if model is None else model
-        stage = self._stage if stage is None else stage
-        try:
-            if self.is_wandb:
-                self._unwatch()
-            elif isinstance(self.logger, BaseLogger):
-                self.logger.finish(model=model, stage=stage)
-        finally:
             self._hook_mappings = []
             self._watch_requested = False
-            self._model = None
-            self._stage = None
 
-
-def _resolve_logger(logger=None, wandb_session=None):
-    if logger is not None and wandb_session is not None:
-        raise ValueError("Pass either logger or wandb_session, not both")
-
-    if wandb_session is not None:
-        warnings.warn(
-            "wandb_session is deprecated; pass it as logger instead.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        logger = wandb_session
-
-    if isinstance(logger, _LoggerAdapter):
-        return logger
-    if logger is not None and not callable(getattr(logger, "log", None)):
-        raise TypeError("logger must be None or provide a callable .log() method")
-    return _LoggerAdapter(logger)
+    def finish(self, model=None, stage=None, **kwargs):
+        if not self._watch_requested:
+            return
+        self._remove_watch_hooks(model)
 
 
 def logger_lifecycle(stage):
-    """Wrap a model operation in logger setup and cleanup."""
+    """Run setup and cleanup once around possibly nested model operations."""
 
     def decorate(method):
-        signature = inspect.signature(method)
-
         @wraps(method)
         def wrapped(self, *args, **kwargs):
-            bound = signature.bind(self, *args, **kwargs)
-            bound.apply_defaults()
-            adapter = _resolve_logger(
-                bound.arguments.get("logger"),
-                bound.arguments.get("wandb_session"),
-            )
-            bound.arguments["logger"] = adapter
-            if "wandb_session" in bound.arguments:
-                bound.arguments["wandb_session"] = None
+            logger = getattr(self, "logger", None)
+            if logger is None:
+                return method(self, *args, **kwargs)
+            if not isinstance(logger, BaseLogger):
+                raise TypeError("model.logger must be an instance of BaseLogger")
 
+            depth = getattr(self, "_logger_operation_depth", 0)
+            if depth == 0:
+                self._active_logger = logger
+                self._logger_operation_stage = stage
+                try:
+                    logger.setup(model=self, stage=stage)
+                except Exception:
+                    del self._active_logger
+                    del self._logger_operation_stage
+                    raise
+            self._logger_operation_depth = depth + 1
             try:
-                adapter.setup(model=self, stage=stage)
-                return method(*bound.args, **bound.kwargs)
+                return method(self, *args, **kwargs)
             finally:
-                adapter.finish(model=self, stage=stage)
+                depth = self._logger_operation_depth - 1
+                self._logger_operation_depth = depth
+                if depth == 0:
+                    active_logger = self._active_logger
+                    active_stage = self._logger_operation_stage
+                    del self._active_logger
+                    del self._logger_operation_stage
+                    active_logger.finish(model=self, stage=active_stage)
 
         return wrapped
 
@@ -336,17 +336,13 @@ def wandb_table(
 
     # add GradCAMs to table
     if gradcam_model is not None:
-        try:
-            import pytorch_grad_cam
-
-            grad_cam_available = True
-        except ImportError as exc:
+        grad_cam_available = find_spec("pytorch_grad_cam") is not None
+        if not grad_cam_available:
             # cannot generate CAMs without grad-cam dependency, but this is an optional feature so just warn and skip
             warnings.warn(
                 "Generating GradCAMs for the wandb table requires the optional 'grad-cam' dependency. "
                 "Install it with `pip install opensoundscape[grad-cam]` or `pip install grad-cam` to enable this feature."
             )
-            grad_cam_available = False
         if grad_cam_available:
             for c in classes_to_extract:
                 samples = dataset.label_df

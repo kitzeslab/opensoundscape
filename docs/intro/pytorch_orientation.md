@@ -6,6 +6,9 @@ OpenSoundscape uses PyTorch "under the hood" for machine learning tasks. If you'
 
 - `opensoundscape.ml.CNN` class's `.network` attribute is a PyTorch model object.
 - The CNN class implements high-level methods `.train()`, `.predict()`, `.eval()`, and `.generate_cams()` APIs which do what you expect them to
-- `CNN.train()` and `.predict()` accept logger objects with a `.log()` method; subclass `opensoundscape.BaseLogger` to add setup and finish hooks. W&B runs are supported directly.
+- Set `model.logger` to an `opensoundscape.BaseLogger` instance to record metrics from
+  `.train()`, `.predict()`, and `.embed()`. `opensoundscape.FileLogger` writes timestamped
+  records to a text file; wrap a W&B run with `opensoundscape.WandBLogger` to retain its
+  metric and sample-table output.
 
 - the `CNN`'s `.preprocessor` attribute (which becomes AudioFileDataset's `.preprocessor` during `.train()` and `.predict()`) defines a sequential series of preprocessing & augmentation actions performed on each sample. Specifically, preprocessor.pipeline is a pd.Series and each item is an instance of the `opensoundscape.preprocess.action.Action` class (or subclass). See the preprocessing tutorial notebook for specifics on modifying preprocessing.
