@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.abspath("../"))
 # local import for linking to GitHub source code
 from docs.sphinx_linkcode import make_linkcode_resolve
 
-
 # -- Project information -----------------------------------------------------
 
 project = "opensoundscape"
@@ -24,7 +23,7 @@ copyright = "2024 Sam Lapp, Tessa Rhinehart, Louis Freeland-Haynes, Jatin Khilna
 author = "Sam Lapp, Tessa Rhinehart, Louis Freeland-Haynes, Jatin Khilnani, Alexandra Syunkova, Leonardo Viotti, Santiago Ruiz Guzman, Justin Kitzes"
 
 # The full version, including alpha/beta/rc tags
-release = "0.12.1"
+release = "0.13.2"
 
 
 # -- General configuration ---------------------------------------------------
@@ -84,12 +83,14 @@ html_theme = "sphinx_rtd_theme"
 html_static_path = ["_static"]
 html_css_files = ["css/greentheme.css"]
 
+# Logo shown above the sidebar navigation on every page
+# html_logo = "_static/logo_short.svg"
+
 style_nav_header_background = "#2980B9"
 
 # Mock libraries we don't want to install on RTD
 autodoc_mock_imports = [
     "opensoundscape.sample_data",  # weird opso module that sets class to itself - skip in automodule
-    "docopt",
     "pandas",
     "librosa",
     "ray",
@@ -118,6 +119,13 @@ autodoc_mock_imports = [
     "torchmetrics",
     "lightning",
     "cv2",
+    "tensorflow",
+    "ipywidgets",
+    "plotly",
+    "onnnx",
+    "onnxruntime",
+    "onnxscript",
+    "perch-hoplite",
 ]
 
 master_doc = "index"

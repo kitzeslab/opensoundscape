@@ -1,6 +1,11 @@
 OpenSoundscape
 ==============
 
+.. image:: _static/opso_logo_2026.svg
+   :alt: OpenSoundscape logo
+   :width: 200px
+   :align: center
+
 .. image:: https://img.shields.io/badge/github-%23121011.svg?style=for-the-badge&logo=github&logoColor=white
    :target: https://github.com/kitzeslab/opensoundscape
 
@@ -31,7 +36,7 @@ The documentation is organized into the following sections:
 **Installation**: 
 
     * Installation instructions for Windows, Mac, and Linux operating systems. For cluster or cloud environments, follow the Linux operating system instructions
-    * Instructions for using OpenSoundscape with different utilities, e.g. Jupyter, Google Colab, and Poetry (for contributors)
+    * Instructions for using OpenSoundscape with different utilities, e.g. Jupyter, Google Colab, and uv (for contributors)
 
 **Tutorials**: 
 
@@ -84,30 +89,36 @@ Suggested citation:
 
    installation/mac_and_linux.md
    installation/windows.md
-   installation/from_yml.md
    installation/jupyter.md
    installation/google_colab.md
    installation/contributors.md
 
+.. toctree::
+   :maxdepth: 2
+   :hidden:
+   :caption: Basic Tutorials
+
+   tutorials/audio
+   tutorials/spectrogram
+   tutorials/predict_with_cnn
+   tutorials/songspace_agile_modeling
+   tutorials/acoustic_localization
 
 .. toctree::
    :maxdepth: 2
    :hidden:
-   :caption: Tutorials
+   :caption: Other Tutorials
 
-   tutorials/audio
-   tutorials/spectrogram
    tutorials/annotations
-   tutorials/predict_with_cnn
    tutorials/train_cnn
    tutorials/transfer_learning
    tutorials/training_birdnet_and_perch
    tutorials/training_with_lightning
    tutorials/customize_cnn_training
    tutorials/preprocess_audio_dataset
-   tutorials/acoustic_localization
    tutorials/RIBBIT_pulse_rate_demo
    tutorials/ruffed_grouse_detector
+   tutorials/visualization
 
 .. toctree::
    :maxdepth: 2

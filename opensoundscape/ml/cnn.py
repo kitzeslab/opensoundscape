@@ -3,16 +3,23 @@
 For tutorials, see notebooks on opensoundscape.org
 """
 
+import copy
+import json
+import os
+import warnings
 from pathlib import Path
 from time import time
-import warnings
+from packaging import version
+
 import numpy as np
 import pandas as pd
 import os
 import copy
 
+import os
+import copy
+
 import torch
-import torch.nn.functional as F
 from tqdm.autonotebook import tqdm
 
 import opensoundscape
@@ -21,45 +28,51 @@ from opensoundscape.ml.utils import (
     apply_activation_layer,
     check_labels,
     _version_mismatch_warn,
+    _infinite_dataloader,
 )
 from opensoundscape.preprocess.preprocessors import (
     SpectrogramPreprocessor,
-    BasePreprocessor,
     preprocessor_from_dict,
 )
 from opensoundscape.preprocess import io
 from opensoundscape.ml.datasets import AudioFileDataset
-from opensoundscape.ml.cnn_architectures import inception_v3
-from opensoundscape.sample import collate_audio_samples
-from opensoundscape.utils import identity
+from opensoundscape.ml.dataloaders import collate_audio_samples
 from opensoundscape.logging import wandb_table
 from opensoundscape.ml import shallow_classifier
 from opensoundscape.ml.cam import CAM
-import pytorch_grad_cam
-from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
-
-
+import torch
 from torchmetrics.classification import (
-    MultilabelAveragePrecision,
-    MultilabelAUROC,
-    MulticlassAveragePrecision,
     MulticlassAUROC,
+    MulticlassAveragePrecision,
+    MultilabelAUROC,
+    MultilabelAveragePrecision,
 )
-from torchmetrics import Accuracy
+from tqdm.autonotebook import tqdm
 
 import opensoundscape
-from opensoundscape.ml import cnn_architectures
+from opensoundscape.logging import wandb_table
+from opensoundscape.ml import cnn_architectures, shallow_classifier
+from opensoundscape.ml.base_model import BaseModule
+from opensoundscape.ml.cam import CAM
+from opensoundscape.ml.dataloaders import collate_audio_samples
+from opensoundscape.ml.datasets import AudioFileDataset
 from opensoundscape.ml.loss import (
     BCEWithLogitsLoss_hot,
     CrossEntropyLoss_hot,
     ResampleLoss,
 )
-
-from opensoundscape.ml.dataloaders import SafeAudioDataloader
-from opensoundscape.sample import collate_audio_samples
-
-import warnings
-
+from opensoundscape.ml.utils import (
+    _version_mismatch_warn,
+    _warn_output_size,
+    apply_activation_layer,
+    check_labels,
+)
+from opensoundscape.preprocess import io
+from opensoundscape.preprocess.preprocessors import (
+    SpectrogramPreprocessor,
+    preprocessor_from_dict,
+)
+from opensoundscape.vector_database import _check_or_set_model_id, _require_hoplite
 
 MODEL_CLS_DICT = dict()
 
@@ -83,407 +96,16 @@ def register_model_cls(model_cls):
     return model_cls
 
 
-class BaseModule:
-    """base class for pytorch and lightning models in opensoundscape
+def _require_grad_cam():
+    try:
+        import pytorch_grad_cam
+    except ImportError as exc:
+        raise ImportError(
+            "generate_cams() requires the optional 'grad-cam' dependency. "
+            "Install it with `pip install opensoundscape[grad-cam]` or `pip install grad-cam`."
+        ) from exc
 
-    This class is intended to be subclassed by classes with more customized functionality.
-    For example, see SpectrogramModule, SpectrogramClassifier, and LightningSpectrogramModule.
-    """
-
-    def __init__(self):
-        super().__init__()
-
-        self.name = "BaseModule"
-        self.opensoundscape_version = opensoundscape.__version__
-
-        # TODO: set up logging of hyperparameters to arbitary logger
-
-        # model characteristics # TODO: maybe group into self.training_state dictionary
-        self.scheduler = None
-        """torch.optim.lr_scheduler object for learning rate scheduling"""
-
-        self.torch_metrics = {"accuracy": Accuracy("binary")}
-        """specify torchmetrics "name":object pairs to compute metrics during training/validation"""
-
-        self.score_metric = "accuracy"
-        """choose one of the keys in self.torch_metrics to use as the overall score metric
-        
-        this metric will be used to determine the best model during training
-        """
-
-        self.preprocessor = BasePreprocessor()
-        """an instance of BasePreprocessor or subclass that preprocesses audio samples into tensors
-
-        The preprocessor contains .pipline, and ordered set of Actions to run
-
-        preprocessor will have attributes .sample_duration (seconds)
-        and .height, .width, .channels for output shape (input shape to self.network)
-        
-        The pipeline can be modified by adding or removing actions, and by modifying parameters:
-        ```python
-            my_obj.preprocessor.remove_action('add_noise')
-            my_obj.preprocessor.insert_action('add_noise',Action(my_function),after_key='frequency_mask')
-        ```
-
-        Or, the preprocessor can be replaced with a different or custom preprocessor, for instance:
-        ```python
-        from opensoundscape.preprocess import AudioPreprocessor
-        my_obj.preprocessor = AudioPreprocessor(
-            sample_duration=5, 
-            sample_rate=22050
-        )
-        # this preprocessor returns 1d arrays of the audio signal
-        ```
-        """
-
-        # to use a custom DataLoader or Sampler, change these attributes
-        # to the custom class (init must take same arguments)
-        # or override .train_dataloader(), .predict_dataloader()
-        self.train_dataloader_cls = SafeAudioDataloader
-        """a DataLoader class to use for training, defaults to SafeAudioDataloader"""
-        self.inference_dataloader_cls = SafeAudioDataloader
-        """a DataLoader class to use for inference, defaults to SafeAudioDataloader"""
-
-        self.network = torch.nn.Module()
-        """a pytorch Module such as Resnet18 or a custom object"""
-
-        ### loss function ###
-        self.loss_fn = BCEWithLogitsLoss_hot()
-        """specify a loss function to use for training, eg BCEWithLogitsLoss_hot,
-        
-        by initializing a callable object or passing a function
-        """
-
-        self.optimizer_params = {
-            "class": torch.optim.SGD,
-            "kwargs": {
-                "lr": 0.01,
-                "momentum": 0.9,
-                "weight_decay": 0.0005,
-            },
-            "classifier_lr": None,  # optionally specify different lr for classifier layer
-        }
-        """optimizer settings: dictionary with "class" and "kwargs" to class.__init__
-        
-        for example, to use Adam optimizer set:
-        ```python
-        my_instance.optimizer_params = {
-            "class": torch.optim.Adam,
-            "kwargs": {
-                "lr": 0.001,
-                "weight_decay": 0.0005,
-            },
-        }
-        ```
-        """
-
-        self.lr_scheduler_params = {
-            "class": torch.optim.lr_scheduler.StepLR,
-            "kwargs": {
-                "step_size": 10,
-                "gamma": 0.7,
-            },
-        }
-        """learning rate schedule: dictionary with "class" and "kwargs" to class.__init__
-        
-        for example, to use Cosine Annealing, set:
-        ```python
-        model.lr_scheduler_params = {
-            "class": torch.optim.lr_scheduler.CosineAnnealingLR,
-            "kwargs":{
-                "T_max": n_epochs,
-                "eta_min": 1e-7,
-                "last_epoch":self.current_epoch-1
-        }
-        ```
-        """
-
-        self.use_amp = False
-        """if True, uses automatic mixed precision for training"""
-
-    def training_step(self, samples, batch_idx):
-        """a standard Lightning method used within the training loop, acting on each batch
-
-        returns loss
-
-        Effects:
-            logs metrics and loss to the current logger
-        """
-        batch_tensors, batch_labels = samples
-        batch_tensors = batch_tensors.to(self.device)
-        batch_labels = batch_labels.to(self.device)
-
-        batch_size = len(batch_tensors)
-
-        # automatic mixed precision
-        self.scaler = torch.amp.GradScaler(enabled=self.use_amp)
-        if "cuda" in str(self.device):
-            device_type = "cuda"
-            dtype = torch.float16
-        else:
-            device_type = "cpu"
-            dtype = torch.bfloat16
-        with torch.autocast(device_type=device_type, dtype=dtype):
-            output = self.network(batch_tensors)
-            loss = self.loss_fn(output, batch_labels)
-        if not self.lightning_mode:
-            # if not using Lightning, we manually call
-            # loss.backward() and optimizer.step()
-            # Lightning does this behind the scenes
-            self.scaler.scale(loss).backward()
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-            self.optimizer.zero_grad()  # set_to_none=True here can modestly improve performance
-
-        # single-target torchmetrics expect labels as integer class indices rather than one-hot
-        y = batch_labels.argmax(dim=1) if self.single_target else batch_labels
-        # TODO: does not allow soft labels, but some torchmetrics expect long type?
-        batch_metrics = {
-            f"train_{name}": metric.to(self.device)(
-                output.detach(), y.detach().long()
-            ).cpu()
-            for name, metric in self.torch_metrics.items()
-        }
-
-        if self.lightning_mode:
-            self.log(
-                f"train_loss",
-                loss,
-                on_step=True,
-                on_epoch=True,
-                batch_size=len(batch_tensors),
-            )
-            self.log_dict(
-                batch_metrics, on_epoch=True, on_step=False, batch_size=batch_size
-            )
-            # when on_epoch=True, compute() is called to reset the metric at epoch end
-
-        return loss
-
-    # def predict_step(self, batch): #runs forward() if we don't override default
-
-    @property
-    def classifier_params(self):
-        """return the parameters of the classifier layer of the network
-
-        override this method if the classifier parameters should be retrieved in a different way
-        """
-        return self.classifier.parameters()
-
-    def configure_optimizers(
-        self,
-        reset_optimizer=False,
-        restart_scheduler=False,
-    ):
-        """standard Lightning method to initialize an optimizer and learning rate scheduler
-
-        Lightning uses this function at the start of training. Weirdly it needs to
-        return {"optimizer": optimizer, "scheduler": scheduler}.
-
-        Initializes the optimizer and  learning rate scheduler using the parameters
-        self.optimizer_params and self.scheduler_params, which are dictionaries with a key
-        "class" and a key "kwargs" (containing a dictionary of keyword arguments to initialize
-        the class with). We initialize the class with the kwargs and the appropriate
-        first argument: optimizer=opt_cls(self.parameters(), **opt_kwargs) and
-        scheduler=scheduler_cls(optimizer, **scheduler_kwargs)
-
-        You can also override this method and write one that returns
-        {"optimizer": optimizer, "scheduler": scheduler}
-
-        Uses the attributes:
-        - self.optimizer_params: dictionary with "class" key such as torch.optim.Adam,
-            and "kwargs", dict of keyword args for class's init
-        - self.scheduler_params: dictionary with "class" key such as
-            torch.optim.lr_scheduler.StepLR, and and "kwargs", dict of keyword args for class's init
-        - self.lr_scheduler_step: int, number of times lr_scheduler.step() has been called
-            - can set to -1 to restart learning rate schedule
-            - can set to another value to start lr scheduler from an arbitrary position
-
-        Note: when used by lightning, self.optimizer and self.scheduler should not be modified
-        directly, lightning handles these internally. Lightning will call the method without
-        passing reset_optimizer or restart_scheduler, so default=False results in not modifying .optimizer or .scheduler
-
-        Documentation:
-        https://lightning.ai/docs/pytorch/stable/api/lightning.pytorch.core.LightningModule.html#lightning.pytorch.core.LightningModule.configure_optimizers
-        Args:
-            reset_optimizer: if True, initializes the optimizer from scratch even if self.optimizer is not None
-            reset_scheduler: if True, initializes the scheduler from scratch even if self.scheduler is not None
-        Returns:
-            dictionary with keys "optimizer" and "scheduler" containing the
-            optimizer and learning rate scheduler objects to use during training
-        """
-
-        if reset_optimizer:
-            self.optimizer = None
-        if restart_scheduler:
-            self.scheduler = None
-            self.lr_scheduler_step = -1
-
-        # create optimizer, if it doesn't exist yet
-        # self.optimizer_params dictionary has "class" and "kwargs" keys
-        # copy the kwargs dict to avoid modifying the original values
-        # when the optimizer is stepped
-        optimizer = self.optimizer_params["class"](
-            self.network.parameters(), **self.optimizer_params["kwargs"].copy()
-        )
-
-        if self.optimizer_params["classifier_lr"] is not None:
-            # customize the learning rate of the classifier layer
-            try:
-                # Cannot check `param in param_list`. Instead, compare the objects' ids.
-                # see https://discuss.pytorch.org/t/confused-by-runtimeerror-when-checking-for-parameter-in-list/211308
-                classifier_param_ids = {id(p) for p in self.classifier_params}
-                # remove these parameters from their current group
-                for param_group in optimizer.param_groups:
-                    param_group["params"] = [
-                        p
-                        for p in param_group["params"]
-                        if id(p) not in classifier_param_ids
-                    ]
-            except Exception as e:
-                raise ValueError(
-                    "Could not access self.classifier.parameters(). "
-                    "Make sure self.classifier propoerty returns a torch.nn.Module object."
-                ) from e
-
-            # add them to a new group with custom learning rate
-            optimizer.add_param_group(
-                {
-                    "params": self.classifier_params,
-                    "lr": self.optimizer_params["classifier_lr"],
-                }
-            )
-
-        if hasattr(self, "optimizer") and self.optimizer is not None:
-            # load the state dict of the previously existing optimizer,
-            # updating the params references to match current instance of self.network
-            try:
-                opt_state_dict = self.optimizer.state_dict().copy()
-                opt_state_dict["params"] = self.network.parameters()
-                optimizer.load_state_dict(opt_state_dict)
-            except:
-                warnings.warn(
-                    "attempt to load state dict of existing self.optimizer failed. "
-                    "Optimizer will be initialized from scratch"
-                )
-            # TODO: write tests for lightning to check behavior of continued training
-
-        # create learning rate scheduler
-        # self.scheduler_params dictionary has "class" key and kwargs for init
-        # additionally use self.lr_scheduler_step to initialize the scheduler's "last_epoch"
-        # which determines the starting point of the learning rate schedule
-        # (-1 restarts the lr schedule from the initial lr)
-        args = self.lr_scheduler_params["kwargs"].copy()
-        args.update({"last_epoch": self.lr_scheduler_step})
-        scheduler = self.lr_scheduler_params["class"](optimizer, **args)
-
-        if self.scheduler is not None:
-            # load the state dict of the previously existing scheduler,
-            # updating the params references to match current instance of self.network
-            try:
-                scheduler_state_dict = self.scheduler.state_dict().copy()
-                # scheduler_state_dict["params"] = self.network.parameters()
-                scheduler.load_state_dict(scheduler_state_dict)
-            except:
-                warnings.warn(
-                    "attempt to load state dict of existing self.scheduler failed. "
-                    "Scheduler will be initialized from scratch"
-                )
-
-        return {"optimizer": optimizer, "scheduler": scheduler}
-
-    def validation_step(self, samples, batch_idx, dataloader_idx=0):
-        """currently only used for lightning
-
-        not used by SpectrogramClassifier"""
-        batch_tensors, batch_labels = samples
-        batch_tensors = batch_tensors.to(self.device)
-        batch_labels = batch_labels.to(self.device)
-
-        batch_size = len(batch_tensors)
-        logits = self.network(batch_tensors)
-        loss = self.loss_fn(logits, batch_labels)
-
-        # compute and log any metrics in self.torch_metrics
-        # TODO: consider using validation set names rather than integer index
-        # (would have to store a set of names for the validation set)
-        batch_metrics = {
-            f"val{dataloader_idx}_{name}": metric.to(self.device)(
-                logits.detach(), batch_labels.detach().int()
-            ).cpu()
-            for name, metric in self.torch_metrics.items()
-        }
-        if self.lightning_mode:
-            self.log_dict(
-                batch_metrics, on_epoch=True, on_step=False, batch_size=batch_size
-            )
-            # when on_epoch=True, compute() is called to reset the metric at epoch end
-            self.log(
-                f"val{dataloader_idx}_loss",
-                loss,
-                on_step=False,
-                on_epoch=True,
-                batch_size=len(batch_tensors),
-            )
-        return loss
-
-    def train_dataloader(
-        self,
-        samples,
-        bypass_augmentations=False,
-        collate_fn=collate_audio_samples,
-        raise_errors=False,
-        **kwargs,
-    ):
-        """generate dataloader for training
-
-        train_loader samples batches of images + labels from training set
-
-        Args: see self.train_dataloader_cls docstring for arguments
-            **kwargs: any arguments to pass to the DataLoader __init__
-            Note: some arguments are fixed and should not be passed in kwargs:
-            - shuffle=True: shuffle samples for training
-            - bypass_augmentations=False: apply augmentations to training samples
-
-        """
-        return self.train_dataloader_cls(
-            samples=samples,
-            preprocessor=self.preprocessor,
-            split_files_into_clips=True,
-            clip_overlap=0,
-            final_clip="extend",
-            bypass_augmentations=bypass_augmentations,
-            shuffle=True,  # SHUFFLE SAMPLES because we are training
-            # use pin_memory=True when loading files on CPU and training on CUDA GPU
-            pin_memory=self.device.type == "cuda",
-            invalid_sample_behavior="raise" if raise_errors else "substitute",
-            collate_fn=collate_fn,
-            **kwargs,
-        )
-
-    def predict_dataloader(
-        self, samples, collate_fn=collate_audio_samples, raise_errors=False, **kwargs
-    ):
-        """generate dataloader for inference (predict/validate/test)
-
-        Args: see self.inference_dataloader_cls docstring for arguments
-            **kwargs: any arguments to pass to the DataLoader __init__
-            Note: these arguments are fixed and should not be passed in kwargs:
-            - shuffle=False: retain original sample order
-        """
-        # for convenience, convert str/pathlib.Path to list of length 1
-        if isinstance(samples, (str, Path)):
-            samples = [samples]
-
-        return self.inference_dataloader_cls(
-            samples=samples,
-            preprocessor=self.preprocessor,
-            shuffle=False,  # keep original order
-            pin_memory=self.device.type == "cuda",
-            collate_fn=collate_fn,
-            invalid_sample_behavior="raise" if raise_errors else "placeholder",
-            **kwargs,
-        )
+    return pytorch_grad_cam
 
 
 class ChannelDimCheckError(Exception):
@@ -520,6 +142,7 @@ class SpectrogramModule(BaseModule):
         architecture,
         classes,
         sample_duration,
+        sample_rate,
         single_target=False,
         preprocessor_dict=None,
         preprocessor_cls=SpectrogramPreprocessor,
@@ -531,10 +154,8 @@ class SpectrogramModule(BaseModule):
             architecture: a pytorch Module such as Resnet18 or a custom object
             classes: list of class names
             sample_duration: duration of audio samples in seconds
+            sample_rate: audio sample rate (if None, audio is not resampled during preprocessing)
             single_target: if True, predict only class with max score
-            channels: number of channels in input data
-            sample_height: height of input data
-            sample_width: width of input data
             preprocessor_dict: dictionary defining preprocessor and parameters,
                 can be generated with preprocessor.to_dict()
                 if not None, will override other preprocessor arguments
@@ -552,9 +173,17 @@ class SpectrogramModule(BaseModule):
                     width, height, channels, sample_rate, sample_shape, overlay_df
         """
         super().__init__()
+        # don't allow ['file', 'start_time', 'end_time'] as class names since these are reserved for parsing samples dataframes
+        if any(col in classes for col in ["file", "start_time", "end_time"]):
+            raise ValueError(
+                "Class names cannot be 'file', 'start_time', or 'end_time' since these column names are reserved for parsing samples dataframes"
+            )
         self.classes = classes
         self._single_target = single_target
         self.name = "SpectrogramModule"
+        self.class_outputs_key = (
+            -1
+        )  # key to use for model outputs corresponding to class predictions
 
         self.use_amp = False  # use automatic mixed precision
         self.lightning_mode = False  # True: skip things done automatically by Lightning
@@ -565,14 +194,16 @@ class SpectrogramModule(BaseModule):
         set to -1 to restart learning rate schedule from initial lr
         
         this value is used to initialize the lr_scheduler's `last_epoch` parameter
-        it is tracked separately from self.current_epoch because the lr_scheduler
-        might be stepped more or less than 1 time per epoch
+        it is tracked separately from self.current_step because the lr_scheduler
+        might be stepped once per epoch, per step, or at other intervals
 
         Note that the initial learning rate is set via self.optimizer_params['kwargs']['lr']
         """
 
         ### PREPROCESSOR ###
-        preprocessor_kwargs.update(sample_duration=sample_duration)
+        preprocessor_kwargs.update(
+            sample_duration=sample_duration, sample_rate=sample_rate
+        )
 
         if preprocessor_dict is None:
             self.preprocessor = preprocessor_cls(**preprocessor_kwargs)
@@ -652,11 +283,57 @@ class SpectrogramModule(BaseModule):
         self.compute_per_class_metrics = True
         """if True, compute and log per-class metrics during training/validation"""
 
+    def change_classifier(self, new_classifier, classes=None):
+        """Replaces the classifier layer
+
+        replaces the network's final linear classifier layer with a new classifier
+
+        Args:
+            new_classifier: the new classifier to replace the existing one
+                typically, torch.nn.Linear or opensoundscape.ml.shallow_classifier.MLPClassifier object
+            classes: optional list of class names to set for the new classifier; if None, will attempt to copy from new_classifier.classes attribute
+        """
+        if classes is None:
+            try:
+                classes = new_classifier.classes
+            except AttributeError:
+                raise ValueError(
+                    "classes argument must be provided if new_classifier does not have a .classes attribute"
+                )
+
+        # get the number of input features to the classifier layer
+        # for torch.nn.Linear and MLPClassifier, this is the in_features attribute
+        # check that the new classifier has the same number of input features as the existing classifier layer, if possible
+        try:
+            in_features = self.classifier.in_features
+            assert (
+                new_classifier.in_features == in_features
+            ), f"new_classifier has {new_classifier.in_features} input features, but expected {in_features} to match existing classifier layer."
+        except AttributeError:
+            warnings.warn(
+                "Couldn't access .in_features of current classifier layer to check correct input dimension"
+            )
+
+        # replace the classifier layer with a new layer
+        clf_layer_name = self.network.classifier_layer
+        cnn_architectures.set_layer_from_name(
+            self.network, clf_layer_name, new_classifier
+        )
+
+        # update class list
+        self.classes = classes
+
+        # re-initialize metrics, using the new number of classes
+        # otherwise we'll get errors when computing metrics
+        # (plus we should discard any old metrics after changing classes)
+        self._init_torch_metrics()
+
     def change_classes(self, new_classes, hidden_layers=None):
         """change the classes that the model predicts
 
-        replaces the network's final linear classifier layer with a new layer
-        with random weights and the correct number of output features
+        replaces the network's final linear classifier layer with a new layer (or MLP, if
+        hidden_layers is not None) initialized with random weights and the correct number of output
+        features
 
         Supports torch.nn.Linear and opensoundscape.ml.shallow_classifier.MLPClassifier as the
         classifier layer to update. Will raise an error if self.network.classifier_layer is a
@@ -672,6 +349,11 @@ class SpectrogramModule(BaseModule):
                 - (): empty tuple creates an MLPClassifier with no hidden layers
         """
         assert len(new_classes) > 0, "new_classes must have >0 elements"
+        # don't allow ['file', 'start_time', 'end_time'] as class names since these are reserved for parsing samples dataframes
+        if any(col in new_classes for col in ["file", "start_time", "end_time"]):
+            raise ValueError(
+                "Class names cannot be 'file', 'start_time', or 'end_time' since these column names are reserved for parsing samples dataframes"
+            )
 
         # assert isinstance(self.classifier, torch.nn.Linear), (
         assert isinstance(
@@ -687,10 +369,11 @@ class SpectrogramModule(BaseModule):
 
         # create a new classifier layer with the correct number of output features
         if hidden_layers is None:
-            new_layer = torch.nn.Linear(in_features, len(new_classes))
+            new_classifier = torch.nn.Linear(in_features, len(new_classes))
+            new_classifier.classes = new_classes  # add classes attribute
         elif isinstance(hidden_layers, (list, tuple)):
             # create an MLPClassifier with the specified hidden layers
-            new_layer = shallow_classifier.MLPClassifier(
+            new_classifier = shallow_classifier.MLPClassifier(
                 input_size=in_features,
                 output_size=len(new_classes),
                 hidden_layer_sizes=hidden_layers,
@@ -702,22 +385,16 @@ class SpectrogramModule(BaseModule):
                 f"Got {hidden_layers} instead."
             )
 
-        # replace the classifier layer with a new layer
-        clf_layer_name = self.network.classifier_layer
-        cnn_architectures.set_layer_from_name(self.network, clf_layer_name, new_layer)
-
-        # update class list
-        self.classes = new_classes
-
-        # re-initialize metrics, using the new number of classes
-        # otherwise we'll get errors when computing metrics
-        # (plus we should discard any old metrics after changing classes)
-        self._init_torch_metrics()
+        self.change_classifier(new_classifier, classes=new_classes)
 
     @property
     def classifier(self):
         """return the classifier layer of the network, based on .network.classifier_layer string"""
         return self.network.get_submodule(self.network.classifier_layer)
+
+    @classifier.setter
+    def classifier(self, new_classifier):
+        self.change_classifier(new_classifier)
 
     @property
     def single_target(self):
@@ -737,6 +414,38 @@ class SpectrogramModule(BaseModule):
             self._single_target = st
             self._init_torch_metrics()
             self.loss_fn = CrossEntropyLoss_hot() if st else BCEWithLogitsLoss_hot()
+
+    def _generate_wandb_config(self):
+        # create a dictionary of parameters to save for this run
+        wandb_config = dict(
+            architecture=io.build_name(self.network),
+            sample_duration=self.preprocessor.sample_duration,
+            cuda_device_count=torch.cuda.device_count(),
+            mps_available=torch.backends.mps.is_available(),
+            classes=self.classes,
+            single_target=self.single_target,
+            opensoundscape_version=self.opensoundscape_version,
+        )
+        if "weight_decay" in self.optimizer_params:
+            wandb_config["l2_regularization"] = self.optimizer_params["weight_decay"]
+        else:
+            wandb_config["l2_regularization"] = "n/a"
+
+        if "lr" in self.optimizer_params:
+            wandb_config["learning_rate"] = self.optimizer_params["lr"]
+        else:
+            wandb_config["learning_rate"] = "n/a"
+
+        try:
+            wandb_config["sample_shape"] = [
+                self.preprocessor.height,
+                self.preprocessor.width,
+                self.preprocessor.channels,
+            ]
+        except:
+            wandb_config["sample_shape"] = "n/a"
+
+        return wandb_config
 
     def _init_torch_metrics(self):
         if self.single_target:
@@ -859,18 +568,8 @@ class SpectrogramModule(BaseModule):
         self.network.requires_grad_(True)
 
 
-def _warn_output_size(dataloader, size, output_size_warning):
-    if output_size_warning and len(dataloader.dataset) * size > output_size_warning:
-        warnings.warn(
-            f"Generating ~{len(dataloader.dataset)*size:,} output values "
-            f"({len(dataloader.dataset):,} samples x ~{size:,} per sample). "
-            f"This may use a lot of memory (~1Gb per 3e8 outputs). To disable this warning, set "
-            f"`output_size_warning` to None or 0."
-        )
-
-
 @register_model_cls
-class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
+class SpectrogramClassifier(SpectrogramModule):
     """defines pure pytorch train, predict, and eval methods for a spectrogram classifier"""
 
     name = "SpectrogramClassifier"
@@ -880,6 +579,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         architecture,
         classes,
         sample_duration,
+        sample_rate,
         single_target=False,
         preprocessor_dict=None,
         preprocessor_cls=SpectrogramPreprocessor,
@@ -895,6 +595,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             architecture: a pytorch Module such as Resnet18 or a custom object
             classes: list of class names
             sample_duration: duration of audio samples in seconds
+            sample_rate: audio sample rate
+                - if None, audio is not resampled during preprocessing
             single_target: if True, predict only class with max score
             channels: number of channels in input data
             sample_height: height of input data
@@ -989,6 +691,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             architecture,
             classes,
             sample_duration,
+            sample_rate,
             single_target=single_target,
             preprocessor_dict=preprocessor_dict,
             preprocessor_cls=preprocessor_cls,
@@ -1003,12 +706,12 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         """amount of logging to stdout. 0 for nothing, 1,2,3 for increasing printed output"""
         self.scheduler = None  # learning rate scheduler, initialized during configure_optimizers() call
         self.optimizer = None  # optimizer during training , initialized during configure_optimizers() call
-        self.current_epoch = 0
-        """track number of trained epochs"""
+        self.current_step = 0
+        """track number of complete training steps"""
 
         ### metrics ###
-        self.loss_hist = {}
-        """dictionary of epoch:mean batch loss during training"""
+        self.loss_hist = []
+        """list of batch loss values during training"""
         self.train_metrics = {}
         self.valid_metrics = {}
 
@@ -1025,12 +728,12 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             "enabled": False,
             "patience": 10,
             "min_delta": 0.0,
-            "mode": "min",
+            "mode": "max",
         }
         """Early stopping configuration dictionary.
 
         Early stopping halts training if the validation score does not improve
-        for a specified number of epochs (patience).
+        for a specified number of steps (patience).
 
         The metric monitored for improvement is defined by self.score_metric, but
         adjust "mode" according to whether the score should be minimized (loss) or
@@ -1039,9 +742,9 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         To enable early stopping, set `self.early_stopping_config['enabled']=True`
         and modify other parameters as desired. 
 
-        'patience': number of epochs with no improvement before stopping
+        'patience': number of steps with no improvement before stopping
         'min_delta': minimum change in the monitored quantity to qualify as an improvement
-        'mode': 'max' or 'min', whether to look for maximum or minimum of the monitored quantity
+        'mode': 'max' or 'min', whether to look for maximum (eg accuracy) or minimum (eg loss) of the monitored quantity
         """
 
     def _log(self, message, level=1):
@@ -1058,11 +761,9 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         batch_size=1,
         num_workers=0,
         activation_layer=None,
-        split_files_into_clips=True,
         clip_overlap=None,
-        clip_overlap_fraction=None,
-        clip_step=None,
         overlap_fraction=None,
+        clip_step=None,
         final_clip="extend",
         bypass_augmentations=True,
         invalid_samples_log=None,
@@ -1096,17 +797,13 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                 Optionally apply an activation layer such as sigmoid or
                 softmax to the raw outputs of the model.
                 options:
-                - None: no activation, return raw scores (ie logit, [-inf:inf])
-                - 'softmax': scores all classes sum to 1
-                - 'sigmoid': all scores in [0,1] but don't sum to 1
+                - None: no activation, return raw logit scores [-inf:inf]
+                - 'softmax': scores all classes sum to 1, scores between 0 and 1
+                - 'sigmoid': each class is independent, scores between 0 and 1
                 - 'softmax_and_logit': applies softmax first then logit
                 [default: None]
-            split_files_into_clips:
-                If True, internally splits and predicts on clips from longer audio files
-                Otherwise, assumes each row of `samples` corresponds to one complete sample
-            clip_overlap_fraction, clip_overlap, clip_step, final_clip:
+            overlap_fraction, clip_overlap, clip_step, final_clip:
                 see `opensoundscape.utils.generate_clip_times_df`
-            overlap_fraction: deprecated alias for clip_overlap_fraction
             bypass_augmentations: If False, Actions with
                 is_augmentation==True are performed. Default True.
             invalid_samples_log: if not None, samples that failed to preprocess
@@ -1163,16 +860,13 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         dataloader = self.predict_dataloader(
             samples,
             bypass_augmentations=bypass_augmentations,
-            split_files_into_clips=split_files_into_clips,
             overlap_fraction=overlap_fraction,
             clip_overlap=clip_overlap,
-            clip_overlap_fraction=clip_overlap_fraction,
             clip_step=clip_step,
             final_clip=final_clip,
             batch_size=batch_size,
             num_workers=num_workers,
             raise_errors=raise_errors,
-            collate_fn=identity,  # yield AudioSample list not (tensors,labels)
             **dataloader_kwargs,
         )
 
@@ -1209,7 +903,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             dataloader=dataloader,
             wandb_session=wandb_session,
             progress_bar=progress_bar,
-        )
+            targets=(self.class_outputs_key,),
+        )[self.class_outputs_key]
 
         ### Apply activation layer ###
         pred_scores = apply_activation_layer(pred_scores, activation_layer)
@@ -1292,9 +987,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         if audio_root is not None:  # add this to dataloader keyword arguments
             dataloader_kwargs.update(dict(audio_root=audio_root))
         # create dataloader to generate batches of AudioSamples
-        dataloader = self.predict_dataloader(
-            samples, collate_fn=identity, **dataloader_kwargs
-        )
+        dataloader = self.predict_dataloader(samples, **dataloader_kwargs)
 
         # move model to device
         try:
@@ -1344,8 +1037,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         metrics = {}
         if targets is not None:
             # move tensors to device; avoid error float64 not supported on mps
-            targets = torch.tensor(targets, dtype=torch.float32).to(self.device)
-            scores = torch.tensor(scores, dtype=torch.float32).to(self.device)
+            targets = torch.as_tensor(targets, dtype=torch.float32).to(self.device)
+            scores = torch.as_tensor(scores, dtype=torch.float32).to(self.device)
 
             # check for invalid label values outside range of [0,1]
             assert (
@@ -1467,64 +1160,6 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         val_labels = dl.dataset.dataset.label_df.values
         return self.eval(val_labels, validation_scores.values)
 
-    def _train_epoch(self, train_loader, wandb_session=None, progress_bar=True):
-        """perform forward pass, loss, and backpropagation for one epoch
-
-        If wandb_session is passed, logs progress to wandb run
-
-        Args:
-            train_loader: DataLoader object to create samples
-            wandb_session: a wandb session to log to
-                - pass the value returned by wandb.init() to progress log to a
-                Weights and Biases run
-                - if None, does not log to wandb
-
-        Returns:
-            dictionary of evaluation metrics calculated with self.torch_metrics
-        """
-        self.network.train()
-        batch_loss = []
-
-        for batch_idx, (batch_tensors, batch_labels) in enumerate(
-            tqdm(train_loader, disable=not progress_bar)
-        ):
-            # save loss for each batch; later take average for epoch
-            loss = self.training_step((batch_tensors, batch_labels), batch_idx)
-            batch_loss.append(loss.detach().cpu().numpy())
-            ###########
-            # Logging #
-            ###########
-            # log basic train info (used to print every batch)
-            if batch_idx % self.log_interval == 0:
-                # show some basic progress metrics during the epoch
-                N = len(train_loader)
-                self._log(
-                    f"Epoch: {self.current_epoch} "
-                    f"[batch {batch_idx}/{N}, {100 * batch_idx / N :.2f}%] "
-                )
-
-                # Log the Loss function
-                epoch_loss_avg = np.mean(batch_loss)
-                self._log(f"\tEpoch Running Average Loss: {epoch_loss_avg:.3f}")
-                self._log(f"\tMost Recent Batch Loss: {batch_loss[-1]:.3f}")
-
-        # update learning parameters each epoch
-        self.scheduler.step()
-        self.lr_scheduler_step += 1
-
-        # compute and reset TorchMetrics
-        self.train_metrics[self.current_epoch] = self.eval()
-
-        # save the loss averaged over all batches
-        self.loss_hist[self.current_epoch] = np.mean(batch_loss)
-
-        if wandb_session is not None:
-            wandb_session.log({"loss": np.mean(batch_loss)})
-            wandb_session.log({"training": self.train_metrics[self.current_epoch]})
-
-        # return a single overall score for the epoch
-        return self.train_metrics[self.current_epoch]
-
     def _generate_wandb_config(self):
         # create a dictionary of parameters to save for this run
         wandb_config = dict(
@@ -1561,13 +1196,13 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         self,
         train_df,
         validation_df=None,
-        epochs=1,
-        batch_size=1,
+        steps=1000,
+        batch_size=64,
         num_workers=0,
         save_path=".",
-        save_interval=1,  # save weights every n epochs
-        log_interval=10,  # print metrics every n batches
-        validation_interval=1,  # compute validation metrics every n epochs
+        save_interval=-1,  # save weights every n steps
+        log_interval=50,  # print metrics every n steps
+        validation_interval=100,  # compute validation metrics every n steps
         reset_optimizer=False,
         restart_scheduler=False,
         invalid_samples_log="./invalid_training_samples.log",
@@ -1575,7 +1210,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         wandb_session=None,
         progress_bar=True,
         audio_root=None,
-        reload_best_at_end=False,
+        reload_best_at_end=True,
         **dataloader_kwargs,
     ):
         """train the model on samples from train_dataset
@@ -1590,9 +1225,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             validation_df:
                 a dataframe of files and labels for evaluating the model
                 [default: None means no validation is performed]
-            epochs:
-                number of epochs to train for
-                (1 epoch constitutes 1 view of each training sample)
+            steps:
+                number of steps (ie batches or updates) to train the model for
             batch_size:
                 number of training files simultaneously passed through
                 forward pass, loss function, and backpropagation
@@ -1603,15 +1237,16 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                 location to save intermediate and best model objects
                 [default=".", ie current location of script]
             save_interval:
-                interval in epochs to save model object with weights [default:1]
+                interval in steps to save model object with weights
                 Note: the best model is always saved to best.model
-                in addition to other saved epochs.
+                [default:-1] means only save best.model and last.model
+                in addition to other saved steps.
             log_interval:
                 interval in batches to print training loss/metrics
             validation_interval:
-                interval in epochs to test the model on the validation set
+                interval in steps to test the model on the validation set
                 Note that model will only update it's best score and save best.model
-                file on epochs that it performs validation.
+                file on steps that it performs validation.
             reset_optimizer:
                 if True, resets the optimizer rather than retaining state_dict
                 of self.optimizer [default: False]
@@ -1643,7 +1278,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                 - if None (default), samples must contain full paths to files
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             reload_best_at_end: if True, after training completes, reloads the best
-                model weights into self.network [default: False]
+                model weights into self.network [default: True]
                 Best model is determined by validation set's self.score_metric score
             **dataloader_kwargs: additional arguments passed to train_dataloader()
         Effects:
@@ -1686,7 +1321,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             # update the run config with training parameters
             wandb_session.config.update(
                 dict(
-                    epochs=epochs,
+                    steps=steps,
                     batch_size=batch_size,
                     num_workers=num_workers,
                     lr_sheculer_params=self.lr_scheduler_params,
@@ -1748,6 +1383,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             raise_errors=raise_errors,
             **dataloader_kwargs,
         )
+        # unlimited steps, cycle through dataset as needed
+        train_batch_generator = _infinite_dataloader(train_loader)
 
         ######################
         # Optimization setup #
@@ -1768,23 +1405,53 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         # can override like model.loss_fn = SomeLossCls()
 
         self.best_score = -np.inf
-        self.best_epoch = 0
+        self.best_step = 0
 
         ### Train ###
 
-        for epoch in range(epochs):
+        for step in tqdm(range(steps), disable=not progress_bar):
             # 1 epoch = 1 view of each training sample
             # loss fn, backpropogation, and optimizer step generally occur after each batch
-            # validation generally occurs after validation_interval epochs
+            # validation generally occurs after validation_interval steps
 
             ### Training ###
-            self._log(f"\nTraining Epoch {self.current_epoch}")
-            train_metrics = self._train_epoch(
-                train_loader, wandb_session, progress_bar=progress_bar
-            )
+            self.network.train()
+
+            # get one batch of training data and run training step
+            train_batch = next(train_batch_generator)
+            loss = self.training_step(train_batch, step)
+            self.loss_hist.append(loss.item())
+
+            # update learning parameters each step
+            self.scheduler.step()
+            self.lr_scheduler_step += 1
+
+            ###########
+            # Logging #
+            ###########
+            # log basic train info (used to print every batch)
+            if step % self.log_interval == 0:
+                # show some basic progress
+                self._log(f"Step: {step}/{steps} ({100 * step / steps :.1f}%)")
+
+                # Log the Loss function
+                avg_loss = np.mean(self.loss_hist[-self.log_interval :])
+                self._log(f"\tRunning Average Loss: {avg_loss:.3f}")
+                self._log(f"\tMost Recent Step Loss: {loss.item():.3f}")
+
+                # compute and reset TorchMetrics for training set
+                self.train_metrics[self.current_step] = self.eval()
+
+                if wandb_session is not None:
+                    wandb_session.log({"loss": loss.item()})
+                    wandb_session.log(
+                        {"training": self.train_metrics[self.current_step]}
+                    )
+                    wandb_session.log({"step": self.current_step})
 
             #### Validation ###
-            if epoch % validation_interval == 0:
+            if step % validation_interval == 0:
+
                 if validation_df is not None:
                     self._log("\nValidation.")
                     val_metrics = self.run_evaluation(
@@ -1794,47 +1461,48 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                         raise_errors=raise_errors,
                         **dataloader_kwargs,
                     )
-                    self.valid_metrics[self.current_epoch] = val_metrics
+                    self.valid_metrics[self.current_step] = val_metrics
                     score = val_metrics[self.score_metric]  # overall score
                     if wandb_session is not None:
                         wandb_session.log({"validation": val_metrics})
                 else:
                     # Get overall score from training metrics if no validation_df given
-                    score = train_metrics[self.score_metric]
+                    score = self.train_metrics[self.current_step][self.score_metric]
+
+                stop_early = self._check_early_stopping(score, step)
 
                 # if this is the best score, update & save weights to best.model
-                # we save both the pickled and unpickled formats here
+                # we save both the pickled and unpickled formats for best.model
                 if score > self.best_score:
                     self.best_score = score
-                    self.best_epoch = self.current_epoch
+                    self.best_step = self.current_step
                     save_path = f"{self.save_path}/best.model"
                     pickle_path = f"{self.save_path}/best.pickle"
-                    self._log(f"New best model saved to {save_path}", level=2)
                     self.save(save_path, pickle=False)
-                    self.save(pickle_path, pickle=True)
-
-                stop_early = self._check_early_stopping(score, epoch)
-
-            # save pickled model every n epochs and at end of training
-            # pickled model file allows us to resume training
-            if (
-                (self.current_epoch + 1) % self.save_interval == 0
-                or epoch == epochs - 1
-                or stop_early
-            ):
-                save_path = f"{self.save_path}/epoch-{self.current_epoch}.model"
-                self._log(f"Saving model to {save_path}", level=2)
-                try:
-                    self.save(save_path, pickle=True)
-                except Exception as e:
+                    self.save(pickle_path, pickle=True, error="warn")
                     self._log(
-                        "Saving pickled model failed. This may be beacuse the model is not picklable "
-                        "e.g. if it contains a lambda function, generator, or other non-picklable object."
+                        f"New best model at step {step} saved to {save_path}",
+                        level=2,
                     )
 
-            if wandb_session is not None:
-                wandb_session.log({"epoch": epoch})
-            self.current_epoch += 1
+            # save pickled model every n steps
+            # pickled model file allows us to resume training
+            if (
+                self.current_step + 1
+            ) % self.save_interval == 0 and self.save_interval > 0:
+                save_path = f"{self.save_path}/step_{self.current_step}.model"
+                self.save(save_path, pickle=False)
+                self._log(f"Saving model to {save_path}", level=2)
+
+            # save both pickle and non-pickle formats at last step
+            if step == steps - 1 or stop_early:
+                save_path = f"{self.save_path}/last.model"
+                pickle_path = f"{self.save_path}/last.pickle"
+                self._log(f"Saving model to {save_path}", level=2)
+                self.save(save_path, pickle=False)
+                self.save(pickle_path, pickle=True, error="warn")
+
+            self.current_step += 1
 
             # Early stopping (only check if validation score was updated this epoch)
             if stop_early:
@@ -1844,16 +1512,23 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         # optionally reload best epoch model weights at end of training
         if reload_best_at_end:
             best_model_path = f"{self.save_path}/best.pickle"
-            self._log(
-                f"Reloading best model from epoch {self.best_epoch} at end of training",
-                level=2,
-            )
-            self.load(best_model_path)
+            try:
+                self._log(
+                    f"Reloading best model weights from step {self.best_step} at end of training",
+                    level=2,
+                )
+                model = torch.load(
+                    best_model_path, map_location=self.device, weights_only=False
+                )
+                weights = model.network.state_dict()
+                self.network.load_state_dict(weights)
+            except Exception as e:
+                self._log(f"Error occurred while reloading best model: {e}", level=2)
 
         ### Logging ###
         self._log("Training complete", level=2)
         self._log(
-            f"\nBest Model Appears at Epoch {self.best_epoch} "
+            f"\nBest Model Appears at Step {self.best_step} "
             f"with Validation score {self.best_score:.3f}."
         )
 
@@ -1866,7 +1541,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         )
         self._log(f"List of invalid samples: {invalid_samples}", level=3)
 
-    def _check_early_stopping(self, current_score, current_epoch):
+    def _check_early_stopping(self, current_score, current_step):
         """check if training should stop early based on validation score
 
         and self.early_stopping_config settings
@@ -1874,15 +1549,15 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         Args:
             current_score: score from this epoch to compare against
                 self._best_early_stopping_score
-            current_epoch: current epoch number
+            current_step: current training step count
 
         Returns:
             True if training should stop early, False otherwise
         """
         if self.early_stopping_config["enabled"]:
-            if current_epoch == 0:
+            if current_step == 0:
                 self._best_score_early_stopping = current_score
-                self._best_epoch_early_stopping = 0
+                self._best_step_early_stopping = 0
             else:
                 improvement = current_score - self._best_score_early_stopping
                 if self.early_stopping_config["mode"] == "min":
@@ -1893,21 +1568,25 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                     # (but not necessarily best score overall: incremental progress
                     # <min_delta on best score does not update epoch or score)
                     self._best_score_early_stopping = current_score
-                    self._best_epoch_early_stopping = current_epoch
-            epochs_no_improve = current_epoch - self._best_epoch_early_stopping
-            if epochs_no_improve >= self.early_stopping_config["patience"]:
+                    self._best_step_early_stopping = current_step
+            steps_no_improve = current_step - self._best_step_early_stopping
+            if steps_no_improve >= self.early_stopping_config["patience"]:
                 self._log(
-                    f"Early stopping triggered at epoch {current_epoch}. No improvement in "
-                    f"{self.early_stopping_config['patience']} epochs.",
+                    f"Early stopping triggered at step {current_step}. No improvement in "
+                    f"{self.early_stopping_config['patience']} steps.",
                 )
                 return True
         return False
 
-    def save(self, path, save_hooks=False, pickle=False):
+    def save(self, path, save_hooks=False, pickle=False, error="raise"):
         """save model with weights using torch.save()
 
-        load from saved file with cnn.load_model(path)
+        load from saved file with CNN.load(path) or load_model(path)
 
+        Note that pickled objects may not load properly across different versions of OpenSoundscape.
+        However, the dictionary format does not retain the full training state for resuming model
+        training. Therefore, we advise saving with pickle=True for resuming training and with
+        pickle=False when and saving models for future use.
 
         Args:
             path: file path for saved model object
@@ -1921,6 +1600,11 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                 because it retains the state of the optimizer, scheduler, loss function, etc
                 pickle=False is recommended for saving models for inference/deployment/sharing
                 [default: False]
+            error: behavior if saving with pickle fails
+                - "raise": raise RuntimeError
+                - "warn": issue a warning and save unpickled model instead
+                - "ignore": no action (model not saved)
+                [default: "raise"]
         """
         os.makedirs(Path(path).parent, exist_ok=True)
 
@@ -1935,8 +1619,20 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                 m._backward_hooks = OrderedDict()
 
         if pickle:
-            # save a pickled model object; may not work across opso versions
-            torch.save(model_copy, path)
+            # save a pickled model object; may not work across environments / opso versions
+            try:
+                torch.save(model_copy, path)
+            except Exception as e:
+                msg = """Saving pickled model failed. This may be beacuse the model is not picklable
+                    e.g. if it contains a lambda function, generator, or other non-picklable
+                    object."""
+                if error == "warn":
+                    warnings.warn(msg)
+                elif error == "ignore":
+                    return
+                else:  # raise or any other value
+                    raise RuntimeError(msg) from e
+
         else:
             try:
                 arch_name = self.network.constructor_name
@@ -1960,7 +1656,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
                     then use opensoundscape.ml.cnn_architectures.register_architecture() to register the generating function.
 
                     The function can also set the returned object's .constructor_name to the registered string key in ARCH_DICT
-                    to avoid this warning and ensure it is reloaded correctly by opensoundscape.ml.load_model().
+                    to avoid this warning and ensure it is reloaded correctly by opensoundscape.CNN.load().
 
                     See opensoundscape.ml.cnn_architectures module for examples of constructor functions
                     """
@@ -1971,13 +1667,18 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             # dictionary can be loaded with torch.load() to inspect individual components
             torch.save(
                 {
+                    # these are used explicitly during .load()
                     "weights": self.network.state_dict(),
                     "class": io.build_name(self),
-                    "classes": self.classes,
-                    "sample_duration": self.preprocessor.sample_duration,
-                    "architecture": arch_name,
-                    "preprocessor_dict": self.preprocessor.to_dict(),
                     "opensoundscape_version": opensoundscape.__version__,
+                    # these are kwargs to __init__():
+                    "architecture": arch_name,
+                    "classes": self.classes,
+                    "sample_duration": self.sample_duration,
+                    "sample_rate": self.sample_rate,
+                    "single_target": self.single_target,
+                    "preprocessor_dict": self.preprocessor.to_dict(),
+                    "preprocessor_cls": io.build_name(self.preprocessor.__class__),
                     # doesn't support resuming training across with optimizer/scheduler states
                     # because there are many other parameters that would need to be saved
                     # instead, use pickle=True for resuming training
@@ -1988,11 +1689,13 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             )
 
     @classmethod
-    def load(cls, path, unpickle=True):
+    def load(cls, path, device=None, unpickle=True):
         """load a model saved using CNN.save()
 
         Args:
             path: path to file saved using CNN.save()
+            device: device to load the model onto
+                can be a torch.device or string (e.g. "cpu", "cuda:0", "mps")
             unpickle: if True, passes `weights_only=False` to
                 torch.load(). This is necessary if the model was saved with
                 pickle=True, which saves the entire model object. If
@@ -2003,28 +1706,10 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         Returns:
             new CNN instance
 
-        Note: Note that if you used pickle=True when saving, the model object might not load properly
+        Note: if you used pickle=True when saving, the model object might not load properly
         across different versions of OpenSoundscape.
         """
-        loaded_content = torch.load(path, weights_only=not unpickle)
-
-        if isinstance(loaded_content, dict):
-            _version_mismatch_warn(loaded_content.pop("opensoundscape_version"))
-            # load up the weights and instantiate from dictionary keys
-            # includes preprocessing parameters and settings
-            state_dict = loaded_content.pop("weights")
-            class_name = loaded_content.pop("class")
-            if not class_name == io.build_name(cls):
-                warnings.warn(
-                    f"Using .load method of {io.build_name(cls)} but the "
-                    f"loaded model class is {class_name}."
-                )
-            model = cls(**loaded_content)
-            model.network.load_state_dict(state_dict)
-        else:  # entire pickled object, not dictionary
-            _version_mismatch_warn(loaded_content.opensoundscape_version)
-            model = loaded_content
-        return model
+        return load_model(path, device=device, unpickle=unpickle)
 
     def save_weights(self, path):
         """save just the weights of the network
@@ -2042,20 +1727,24 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         """load network weights state dict from a file
 
         For instance, load weights saved with .save_weights()
-        in-place operation
+        in-place operation (modifies self.network)
+        loads weights onto the same device as self.network (self.device)
 
         Args:
             path: file path with saved weights
             strict: (bool) see torch.load()
         """
-        self.network.load_state_dict(torch.load(path), strict=strict)
+        self.network.to(self.device)
+        self.network.load_state_dict(
+            torch.load(path, map_location=self.device), strict=strict
+        )
 
     def __call__(
         self,
         dataloader,
         wandb_session=None,
         progress_bar=True,
-        intermediate_layers=None,
+        targets=None,
         avgpool_intermediates=True,
     ):
         """Run inference on a dataloader, generating scores for each sample
@@ -2063,31 +1752,28 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         Optionally also return outputs from intermediate layers
 
         The dataloader should provide lists of AudioSample objects when iterated.
-        This typically means using SafeAudioDataloader with collate_fn=identity, or eg
-        model.predict_dataloader(...,collate_fn=identity)
 
         Args:
             dataloader: DataLoader object to create samples, e.g. from .predict_dataloader()
                 Note: expects list of AudioSample objects, not (tensors, labels)
-                This means you should use SafeAudioDataloader(...,collate_fn=identity)
             wandb_session: a wandb session to log progress to (e.g. return value of wandb.init())
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
-            intermediate_layers: list of layers to return outputs from
-                [default: None] if None, only returns final layer outputs
-                if a list of layers is provided, returns a second value
-                with outputs from each layer. Example: [self.model.layer1]
+            targets: list of layers to return outputs from. Default [None] will return final outputs
+                with key self.class_outputs_key
             avgpool_intermediates: bool, if True, applies global average pooling to intermediate outputs
                 i.e. averages across all dimensions except first to get a 1D vector per sample
                 [default: True] (note that False may results in large memory usage)
 
         Returns:
-            if intermediate outputs is None, returns
-            `scores`: np.array of scores for each sample
-
-            if intermediate_outputs is not None, returns a tuple:
-            `(scores, intermediate_outputs)` where intermediate_outputs is
-            a list of tensors, the outputs from each layer in intermediate_layers
+            outs: dictionary of outputs for each requested target layer
+                keys are layers and/or value of self.class_outputs_key (eg, -1 for final output)
+                values are np.arrays with first dimension corresponding to samples output array
+                dtypes depend on the layer output shapes; if avgpool_intermediates=True, outputs are
+                always 2D arrays with shape (n_samples, n_features); if avgpool_intermediates=False,
+                output array shapes and dtypes depend on the layer output shapes.
         """
+        if targets is None:
+            targets = [self.class_outputs_key]
 
         if not isinstance(dataloader, torch.utils.data.DataLoader):
             warnings.warn(
@@ -2098,98 +1784,378 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         self.network.to(self.device)
         self.network.eval()
 
-        # initialize scores
-        pred_scores = []
-
-        # init a variable to save outputs of each batch for each target layer
-        intermediate_layers = intermediate_layers or []
-        intermediate_outputs = [[] for _ in intermediate_layers]
-
-        # define a function that will be used to save the output of each target layer
-        # during inference
-        def forward_hook_to_save_output(layer_name, idx):
-            def hook(module, input, output):
-                if avgpool_intermediates:
-                    # apply global average pooling to intermediate outputs
-                    # (average across all dimensions except first to get a 1D vector per sample)
-                    # (also skip batch dimension: so start averaging from dim 2)
-                    if output.dim() > 2:
-                        output = output.mean(list(range(2, output.dim())))
-                intermediate_outputs[idx].append(output)
-
-            return hook
-
-        # initialize forward hooks to save intermediate outputs
-        fhooks = []  # keep the handles so we can remove the hooks later
-        for idx, l in enumerate(intermediate_layers):
-            fhooks.append(l.register_forward_hook(forward_hook_to_save_output(l, idx)))
+        # initialize outputs dictionary
+        targets = [] if targets is None else targets
+        outs = {k: [] for k in targets}
 
         # disable gradient updates during inference
-        with torch.set_grad_enabled(False):
-            for i, samples in enumerate(tqdm(dataloader, disable=not progress_bar)):
-                batch_tensors = torch.stack([s.data for s in samples]).to(self.device)
-                batch_tensors.requires_grad = False
 
-                # forward pass of network: feature extractor + classifier
-                # also runs forward hooks to save intermediate outputs
-                logits = self.network(batch_tensors)
-
+        for i, batch_samples in enumerate(tqdm(dataloader, disable=not progress_bar)):
+            batch_outs = self.batch_forward(
+                batch_samples,
+                targets=targets,
+                avgpool=avgpool_intermediates,
+            )
+            invalid_sample_mask = [s.is_alternative for s in batch_samples]
+            # process and store outputs from batch
+            # TODO: subset to desired target outputs?
+            for k, v in batch_outs.items():
                 # mask outputs for any invalid samples (samples that failed in preprocessing)
                 # with np.nan, since the returned values don't correspond to the sample
                 # (the preprocessor instead returned a placeholder value for the sample)
-                invalid_sample_mask = [s.is_alternative for s in samples]
-                logits[invalid_sample_mask] = np.nan
-
-                # need to do the same for intermediate outputs, keeping their shape but
-                # filling values with nan
-                for output_idx in range(len(intermediate_outputs)):
-                    # get the shape of the intermediate output for this batch
-                    batch_output_shape = intermediate_outputs[output_idx][i].shape
-                    # create a mask of the same shape as the intermediate output
-                    # where the values for invalid samples are True
-                    invalid_sample_mask_expanded = (
-                        torch.tensor(invalid_sample_mask)
-                        .unsqueeze(1)
-                        .expand(-1, batch_output_shape[1])
-                    )
-                    # set the values for invalid samples to nan
-                    intermediate_outputs[output_idx][i][
-                        invalid_sample_mask_expanded
-                    ] = np.nan
-
-                # disable gradients on returned values
-                pred_scores.extend(list(logits.detach().cpu().numpy()))
-
-                if wandb_session is not None:
-                    wandb_session.log(
-                        {
-                            "progress": i / len(dataloader),
-                            "completed_batches": i,
-                            "total_batches": len(dataloader),
-                        }
-                    )
-
-        # clean up by removing forward hooks
-        for fh in fhooks:
-            fh.remove()
+                # first dimension of v corresponds to batch dimension, all others to output shape
+                v[invalid_sample_mask, ...] = np.nan
+                outs[k].append(v)  # store outputs for this batch
+            if wandb_session is not None:
+                wandb_session.log(
+                    {
+                        "progress": i / len(dataloader),
+                        "completed_batches": i,
+                        "total_batches": len(dataloader),
+                    }
+                )
 
         # aggregate across all batches
-        if len(pred_scores) > 0:
-            pred_scores = np.array(pred_scores)
+        if len(list(outs.values())[0]) > 0:
+            for k in outs.keys():
+                outs[k] = np.vstack(outs[k])
+        return outs
 
-            # aggregate across batches
-            # note that shapes of elements in intermediate_outputs may vary
-            # (so we don't make one combined np.array)
-            # careful with squeezing: if we have a batch size of 1, we don't want to squeeze out the batch dimension
-            intermediate_outputs = [
-                torch.vstack(x).detach().cpu().numpy() for x in intermediate_outputs
-            ]
+    def embed_to_hoplite_db(
+        self,
+        samples,
+        db,
+        deployment,
+        project=None,
+        file_to_datetime=None,
+        target_layer=None,
+        wandb_session=None,
+        progress_bar=True,
+        audio_root=None,
+        embedding_exists_mode="skip",  # skip, error, add
+        commit_frequency_batches=100,
+        overflow_mode="warn",
+        embedding_dim=None,
+        strict_matching=False,
+        **dataloader_kwargs,
+    ):
+        """Run inference on a dataloader, saving 1D outputs of target_layer to a hoplite database
+
+        Note that all samples are associated with a single deployment (e.g. one audio recorder on one season)
+        Call this method separately for each deployment to associate samples with different deployments in the database
+
+        Args:
+            samples: (same as CNN.predict())
+            db: a hoplite database object or a path to a hoplite database folder
+                - if a path is provided, the database will be created if it does not exist
+                - when creating a new db, the embedding_dim argument must be provided
+            deployment: name of deployment (ie one recorder deployed once) to associate embeddings with
+                - if deployment does not exist in db, it will be created
+                - if you wish to include metadata per deployment (eg lat, lon, point name), first
+                    add the deployment to the db using perch_hoplite.db.interface.HopliteDB.insert_deployment()
+            project: optional project name to associate deployment with
+            file_to_datetime: optional function or dictionary mapping filenames to datetime objects
+                - used to set recording start times in the database
+                - if None, recording start times will not be set
+                - if a function is provided, it should take a single argument (filename: str)
+                    and return a datetime.datetime object
+                - if a dictionary is provided, it should map filenames (str) to
+                    datetime.datetime objects
+            target_layer: layer to extract embeddings from
+                if None [default], attempts to use architecture's default target_layer
+                Note: only architectures created with opensoundscape 0.9.0+ will
+                have a default target layer. See pytorch_grad_cam docs for suggestions.
+                Note: if multiple layers are provided, the activations are merged across
+                    layers (rather than returning separate activations per layer)
+            wandb_session: a wandb session to log progress to (e.g. return value of wandb.init())
+            progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
+            audio_root: the root directory for relative paths to audio files
+            embedding_exists_mode: str, behavior when an embedding already exists for a given
+                embedding. Options are: #TODO implement replace
+                    "skip": skip inserting the embedding (default)
+                    "error": raise an error
+                    "add": add a new embedding entry to the db with the same source info
+                Note: the strict_matching argument affects whether existing embeddings are only
+                    matched within a deployment/project or across all deployments/projects.
+                Note that hoplite doesn't currently support removing or replacing existing entries
+            commit_frequency_batches: int, commit to db after every N batches[default: 1]
+            overflow_mode: 'warn', 'error', or 'ignore' behvior when embedding values exceed
+                the range of float16, which is the range of values allowed in hoplite db
+            embedding_dim: int, dimension of the embeddings to be stored
+                - only used when creating a new hoplite db
+                - must match the output dimension of the model's target_layer
+                - if creating new db and embedding_dim is None, guesses based on self.classifier.in_features
+            strict_matching: bool, select strategy for matching existing deployments and embeddings
+                - if True, deployments are only considered matching if both deployment name and project match;
+                    embeddings are only considered matching if project, deployment, source_id, and offset all match
+                - if False [default], deployments from any project are matched by name only;
+                    embeddings are matched across all deployments and projects by source_id and offset only
+            **dataloader_kwargs: additional keyword arguments to pass to the dataloader
+
+        Returns:
+            (embedding_db, dict with info about inserted window_id's and failed samples)
+
+        Effects:
+            Inserts embeddings into the provided hoplite database
+            Adds deployment and recording entries to db as needed
+
+        """
+        _require_hoplite()
+        from ml_collections import config_dict
+
+        from opensoundscape.vector_database import (
+            _handle_existing_windows,
+            _insert_embeddings,
+            load_or_create_hoplite_usearch_db,
+        )
+
+        if project is None:
+            project = ""
+
+        # load or create hoplite db if a path is provided (if hoplite db is passed, use it directly)
+        if embedding_dim is None:
+            try:
+                embedding_dim = self.classifier.in_features
+            except:
+                pass  # keep None value
+        db = load_or_create_hoplite_usearch_db(db, embedding_dim=embedding_dim)
+
+        # check / insert metadata for model ID
+        _check_or_set_model_id(db, self.name)
+
+        # add deployment if provided and not yet in db
+        # create deployment in db if it doesnt exist yet
+        if strict_matching:
+            project_matching_pattern = config_dict.create(
+                eq=dict(name=deployment, project=project),
+            )
         else:
-            pred_scores = None
+            project_matching_pattern = config_dict.create(
+                eq=dict(name=deployment),
+            )
+        matching_deployments = db.get_all_deployments(project_matching_pattern)
+        if len(matching_deployments) == 0:
+            deployment_id = db.insert_deployment(name=deployment, project=project)
+        else:
+            deployment_id = matching_deployments[0].id
 
-        if len(intermediate_layers) > 0:
-            return pred_scores, intermediate_outputs
-        return pred_scores
+        # create dataloader, collate using `identity` to return list of AudioSample
+        # rather than (samples, labels) tensors
+        dataloader = self.predict_dataloader(
+            samples,
+            audio_root=audio_root,
+            **dataloader_kwargs,
+        )
+
+        # avoid duplicating embeddings in the db depending on embedding_exists_mode
+        # this function modifies the sample dataframe in place to remove existing samples
+        _handle_existing_windows(
+            db=db,
+            clips=dataloader.dataset.dataset.label_df,
+            embedding_exists_mode=embedding_exists_mode,
+            deployment_id=deployment_id if strict_matching else None,
+            project=project if strict_matching else None,
+        )
+
+        if len(dataloader.dataset) == 0:
+            # all samples already have embeddings, nothing to do
+            print("all samples already have embeddings in the database")
+            return db, {
+                "preprocessing_failures": dataloader.dataset.report(),
+                "insertion_failures": pd.DataFrame(
+                    columns=["file", "start_time", "end_time", "reason"]
+                ),
+                "window_id": [],
+                "embedded_samples": dataloader.dataset.dataset.label_df,
+            }
+        else:
+            print(
+                f"embedding {len(dataloader.dataset.dataset.label_df)} new windows to database"
+            )
+
+        # check current files in db;
+        # if strict_matching, only consider files from this deployment_id
+        # (will create new recording_id for a file if match is not found)
+        recordings = db.get_all_recordings(
+            filter=(
+                config_dict.create(eq=dict(deployment_id=deployment_id))
+                if strict_matching
+                else None
+            )
+        )
+
+        file_to_id = {rec.filename: rec.id for rec in recordings}
+
+        # if file_to_datetime is a function, pre-compute look-up dictionary
+        # to avoid recomputing datetime from file string for each embedding (many per file)
+        if callable(file_to_datetime):
+            # print("creating cached function for audio-> dateteme")
+            import functools
+
+            @functools.lru_cache(maxsize=None)
+            def cached_file_to_datetime(file):
+                if audio_root is not None:
+                    # use the relative path for the source name stored in the db
+                    file = str(Path(file).relative_to(audio_root))
+                return file_to_datetime(file)
+
+            file_mapper = cached_file_to_datetime
+        else:
+            file_mapper = file_to_datetime
+
+        # move network to device
+        self.network.to(self.device)
+        self.network.eval()
+
+        # use default target layer if none provided
+        target_layer = self._check_or_get_default_embedding_layer(target_layer)
+
+        failed_to_insert = []
+        window_ids = []  # track and return window_id in database for each item
+        for i, batch_samples in enumerate(tqdm(dataloader, disable=not progress_bar)):
+
+            # forward pass of network, getting only target_layer outputs
+            outs = self.batch_forward(
+                batch_samples, targets=[target_layer], avgpool=True
+            )
+
+            batch_window_ids, batch_insertion_failures = _insert_embeddings(
+                db=db,
+                batch_samples=batch_samples,
+                batch_embeddings=outs[target_layer],
+                overflow_mode=overflow_mode,
+                file_to_id=file_to_id,
+                file_to_datetime=file_mapper,
+                audio_root=audio_root,
+                deployment_id=deployment_id,
+            )
+
+            failed_to_insert.extend(batch_insertion_failures)
+            window_ids.extend(batch_window_ids)
+
+            # commit once per commit_frequency_batches batches
+            # committing is relatively slow, but we don't want to lose progress if interrupted
+            if (i + 1) % commit_frequency_batches == 0:
+                db.commit()
+            if wandb_session is not None:
+                wandb_session.log(
+                    {
+                        "progress": i / len(dataloader),
+                        "completed_batches": i,
+                        "total_batches": len(dataloader),
+                    }
+                )
+        # end of batch loop
+
+        # commit any remaining uncommited db entries!
+        db.commit()
+
+        # return database object and info about any failed samples
+        insertion_failures = pd.DataFrame(
+            failed_to_insert, columns=["file", "start_time", "end_time", "reason"]
+        )
+        return (
+            db,
+            {
+                "embedded_samples": dataloader.dataset.dataset.label_df,
+                "window_id": window_ids,
+                "preprocessing_failures": dataloader.dataset.report(),
+                "insertion_failures": insertion_failures,
+            },
+        )
+
+    def similarity_search_hoplite_db(
+        self,
+        query_samples,
+        db,
+        num_results=5,
+        exact_search=False,
+        search_subset_size=None,
+        # filters=None, # config_dict.create(...)
+        target_score=None,
+        audio_root=None,
+        search_kwargs=None,
+        **embedding_kwargs,
+    ):
+        """Perform a similarity search in the Hoplite database.
+
+        Args:
+            query_samples: audio examples for which to find most similar examples
+                file path, list of paths, or dataframe with `file,start_time,end_time` multi-index
+            db: a Hoplite database containing embeddings from the same model
+            num_results: The number of results to return for each query
+            exact_search: default False for usearch (faster), if True uses brute force search
+            search_subset_size: Number of embeddings to compare with. If None, all embeddings
+                are used. For floats between 0 and 1, sample a proportion of the database.
+                For ints, sample the specified number of embeddings.
+                if None [default], searches all embeddings
+                Note: only implemented for exact_search=True
+            target_score: if specified, searches for similarity scores close to target_score
+                default [None] searches for most similar embeddings
+            audio_root: root directory for relative paths to query audio files
+            search_kwargs: dict of additional keyword arguments passed to db.ui.search() or
+                brutalism.threaded_brute_search() if exact_search=True
+                exact_search=False: radius, threads, exact, log, progress
+                exact_search=True: batch_size, max_workers, rng_seed
+            **embedding_kwargs: additional keyword arguments passed to self.embed(), such as
+                batch_size and num_workers
+        Returns:
+            A dataframe with the search results, including columns:
+                - query_file, query_start_time, query_end_time: the query sample info
+                - file, window_id: the matched sample filepath and window_id from the database
+                - start_time, end_time: the matched sample start and end time (relative to file) from the database
+                - sort_score: the similarity score between the query and matched sample
+
+        """
+        _require_hoplite()
+        from opensoundscape.vector_database import similarity_search_hoplite_db
+
+        # generate embeddings for the query samples
+        print("embedding query samples")
+        embeddings = self.embed(
+            query_samples, audio_root=audio_root, **embedding_kwargs
+        )
+        print(
+            f"performing similarity search for each of {embeddings.shape[0]} query samples"
+        )
+        compiled_search_results = []
+        for (qfile, qstart_time, qend_time), emb in embeddings.iterrows():
+            search_results = similarity_search_hoplite_db(
+                db=db,
+                query_embedding=emb.values,
+                num_results=num_results,
+                exact_search=exact_search,
+                search_subset_size=search_subset_size,
+                target_score=target_score,
+                search_kwargs=search_kwargs,
+            )
+            matches = pd.DataFrame(search_results)
+            matches["query_file"] = qfile
+            matches["query_start_time"] = qstart_time
+            matches["query_end_time"] = qend_time
+            compiled_search_results.append(matches)
+        return pd.concat(compiled_search_results, ignore_index=True)
+
+    def _check_or_get_default_embedding_layer(self, target_layer=None):
+        """helper function to get default target layer for embeddings
+
+        if target_layer is None, try to get the default embedding layer
+        otherwise, ensure that target_layer is a module of self.network
+        """
+        if target_layer is None:
+            try:
+                target_layer = self.network.get_submodule(self.network.embedding_layer)
+            except (AttributeError, KeyError) as exc:
+                raise AttributeError(
+                    "Please specify target_layer. Models trained with older versions of Opensoundscape, "
+                    "or custom architectures, do not have default `.network.embedding_layer`. "
+                    "e.g. For a ResNET model, try target_layers=[self.model.layer4]"
+                ) from exc
+        else:  # check that target_layers are modules of self.model
+            assert (
+                target_layer in self.network.modules()
+            ), f"target_layers must be in self.model.modules(), but {target_layer} is not."
+        return target_layer
 
     def profile(
         self,
@@ -2199,6 +2165,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         forward=True,
         backward=True,
         bypass_augmentations=False,
+        **dataloader_kwargs,
     ):
         """Profile the model preprocessing, forward, and backward speeds on a set of samples
 
@@ -2215,6 +2182,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             backward: bool, if True, profiles backward pass time [default: True]
             bypass_augmentations: bool, if True, bypasses data augmentations
                 during preprocessing [default: False]
+            **dataloader_kwargs: additional keyword arguments to pass to the dataloader
         Returns:
             a dictionary with timing information for:
                 - breakdown of time spent on each preprocessing step
@@ -2227,7 +2195,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
 
         Example:
         ```python
-        m=opso.CNN('resnet18',[0,1],1)
+        m=opso.CNN('resnet18',[0,1],1,32000)
         # m.device='cpu' # optionally set a specific device
         m.network.to(m.device)
         samples = opso.utils.make_clip_df([opso.birds_path]*10,clip_duration=1)
@@ -2240,7 +2208,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             )
 
         dataloader = self.predict_dataloader(
-            samples, batch_size=batch_size, num_workers=num_workers
+            samples, batch_size=batch_size, num_workers=num_workers, **dataloader_kwargs
         )
         dataloader.dataset.dataset.bypass_augmentations = bypass_augmentations
 
@@ -2267,7 +2235,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
 
         # iterate batches
         start_time = time()
-        for i, (batch_tensors, _) in enumerate(tqdm(dataloader)):
+        for i, samples_batch in enumerate(tqdm(dataloader)):
+            batch_tensors, _ = collate_audio_samples(samples_batch)
             preprocess_times.append(time() - start_time)
             batch_tensors = batch_tensors.to(self.device)
             batch_tensors.requires_grad = True
@@ -2308,7 +2277,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         target_layers=None,
         guided_backprop=False,
         progress_bar=True,
-        **kwargs,
+        audio_root=None,
+        **dataloader_kwargs,
     ):
         """
         Generate a activation and/or backprop heatmaps for each sample
@@ -2349,6 +2319,9 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             guided_backprop: bool [default: False] if True, performs guided backpropagation
                 for each class in classes. AudioSamples will have attribute .gbp_maps,
                 a pd.Series indexed by class name
+            audio_root: str or Path, root directory to prepend to audio file paths
+                in samples, if samples do not contain full paths.
+                [default: None]
             **kwargs are passed to SafeAudioDataloader
                 (incl: batch_size, num_workers, split_file_into_clips, bypass_augmentations,
                 invalid_sample_behavior, overlap_fraction, final_clip, other DataLoader args)
@@ -2360,7 +2333,8 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         See pytorch_grad_cam documentation for references to the source of each method.
         """
 
-        ## INPUT VALIDATION ##
+        pytorch_grad_cam = _require_grad_cam()
+        from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
 
         if classes is not None:  # check that classes are in model.classes
             assert np.all(
@@ -2409,7 +2383,9 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             cam.device = self.device
         elif method is None:
             cam = None
-        elif issubclass(method, pytorch_grad_cam.base_cam.BaseCAM):
+        elif isinstance(method, type) and issubclass(
+            method, pytorch_grad_cam.base_cam.BaseCAM
+        ):
             # generate instance of cam from class
             cam = method(model=self.network, target_layers=target_layers)
             cam.device = self.device
@@ -2428,7 +2404,9 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
 
         # create dataloader, collate using `identity` to return list of AudioSample
         # rather than (samples, labels) tensors
-        dataloader = self.predict_dataloader(samples, collate_fn=identity, **kwargs)
+        if audio_root is not None:
+            dataloader_kwargs["audio_root"] = audio_root
+        dataloader = self.predict_dataloader(samples, **dataloader_kwargs)
 
         ## GENERATE SAMPLES ##
 
@@ -2459,7 +2437,7 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
 
             if cam is not None:
                 if classes is None:  # selects highest scoring class per sample
-                    batch_maps = pd.Series({None: cam(batch_tensors)})
+                    batch_maps = pd.Series({None: cam(batch_tensors, targets=None)})
                 else:  # one activation map per class
                     batch_maps = pd.Series(
                         {c: cam(batch_tensors, targets=target(c)) for c in classes}
@@ -2527,6 +2505,63 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         # return list of AudioSamples containing .cam attributes
         return generated_samples
 
+    def batch_forward(self, batch_samples, targets=None, avgpool=True):
+        """
+        Forward pass for a batch of data
+
+        Args:
+            batch_samples: a batch of samples from a dataloader
+            targets: list of layers from self.network to extract outputs from
+                The key `self.class_outputs_key` (-1 by default) corresponds to final model output.
+                If None, only returns final model output.
+            avgpool: bool, if True, applies global average pooling to
+                intermediate outputs (average across all dimensions except first to get
+        Returns:
+            dictionary with key for each output request in `targets`
+            Key matching `self.class_outputs_key` corresponds to final model output.
+        """
+        if targets is None:
+            targets = [self.class_outputs_key]
+        batch_data, _ = collate_audio_samples(batch_samples)
+        outs = {k: None for k in targets}
+
+        # define a function that will be used to save the output of each target layer
+        # during inference
+        def forward_hook_to_save_output(layer_name):
+            def hook(module, input, output):
+                if avgpool:
+                    # apply global average pooling to intermediate outputs
+                    # (average across all dimensions except first to get a 1D vector per sample)
+                    # (also skip batch dimension: so start averaging from dim 2)
+                    if output.dim() > 2:
+                        output = output.mean(list(range(2, output.dim())))
+                outs[layer_name] = output.detach().cpu().numpy()
+
+            return hook
+
+        # initialize forward hooks to save intermediate outputs
+        fhooks = []  # keep the handles so we can remove the hooks later
+        for idx, l in enumerate(targets):
+            if l == self.class_outputs_key:
+                continue  # final model output is handled separately
+            fhooks.append(l.register_forward_hook(forward_hook_to_save_output(l)))
+
+        batch_tensors = torch.as_tensor(batch_data).to(self.device)
+        batch_tensors.requires_grad = False
+
+        # forward pass of network: feature extractor + classifier
+        with torch.set_grad_enabled(False):
+            # run the forward pass
+            model_out = self.network(batch_tensors).detach().cpu().numpy()
+            if self.class_outputs_key in outs:  # store final model output if requested
+                outs[self.class_outputs_key] = model_out
+
+        # clean up by removing forward hooks
+        for fh in fhooks:
+            fh.remove()
+
+        return outs
+
     def embed(
         self,
         samples,
@@ -2579,37 +2614,19 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             types are pd.DataFrame if return_dfs=True, or np.array if return_dfs=False
 
         """
-        if dataloader_kwargs is None:
-            dataloader_kwargs = dict()
-        if audio_root is not None:
-            dataloader_kwargs.update(dict(audio_root=audio_root))
-        if batch_size is not None:
-            dataloader_kwargs.update(dict(batch_size=batch_size))
-        if num_workers is not None:
-            dataloader_kwargs.update(dict(num_workers=num_workers))
+        dataloader_kwargs.update(
+            dict(audio_root=audio_root, batch_size=batch_size, num_workers=num_workers)
+        )
         if not avgpool:  # cannot create a DataFrame with >2 dimensions
             return_dfs = False
         samples = _check_classes_inference(samples, self.classes)
 
         # if target_layer is None, attempt to retrieve default target layers of network
-        if target_layer is None:
-            try:
-                target_layer = self.network.get_submodule(self.network.embedding_layer)
-            except (AttributeError, KeyError) as exc:
-                raise AttributeError(
-                    "Please specify target_layer. Models trained with older versions of Opensoundscape, "
-                    "or custom architectures, do not have default `.network.embedding_layer`. "
-                    "e.g. For a ResNET model, try target_layer=self.model.layer4"
-                ) from exc
-        else:  # check that target_layers are modules of self.model
-            assert (
-                target_layer in self.network.modules()
-            ), f"target_layers must be in self.model.modules(), but {target_layer} is not."
+        # if specified, check that target_layer is a module of self.network
+        target_layer = self._check_or_get_default_embedding_layer(target_layer)
 
         # create dataloader to generate batches of AudioSamples
-        dataloader = self.predict_dataloader(
-            samples, collate_fn=identity, **dataloader_kwargs
-        )
+        dataloader = self.predict_dataloader(samples, **dataloader_kwargs)
 
         # warn the user if the output size is very large
         try:
@@ -2618,23 +2635,27 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
             out_dim = 1000  # guess embedding size
         _warn_output_size(dataloader, out_dim, output_size_warning)
 
-        # run inference, returns (scores, intermediate_outputs)
-        preds, embeddings = self(
+        # run inference, returns dict with keys for each target
+        outs = self(
             dataloader=dataloader,
             progress_bar=progress_bar,
-            intermediate_layers=[target_layer],
+            targets=(
+                [target_layer, self.class_outputs_key]
+                if return_preds
+                else [target_layer]
+            ),
             avgpool_intermediates=avgpool,
         )
+        embeddings = outs[target_layer]
 
         if return_dfs:
             # put embeddings in DataFrame with multi-index like .predict()
             embeddings = pd.DataFrame(
-                data=embeddings[0], index=dataloader.dataset.dataset.label_df.index
+                data=embeddings, index=dataloader.dataset.dataset.label_df.index
             )
-        else:
-            embeddings = embeddings[0]
 
         if return_preds:
+            preds = outs[self.class_outputs_key]
             if return_dfs:
                 # put predictions in a DataFrame with same index as embeddings
                 preds = pd.DataFrame(
@@ -2662,11 +2683,242 @@ class SpectrogramClassifier(SpectrogramModule, torch.nn.Module):
         """
         self._device = torch.device(device)
 
+    def save_onnx(
+        self,
+        path,
+        activation_layer=None,
+        include_preprocessor_output=True,
+        include_embedding_output=True,
+        include_classifier_output=True,
+        **kwargs,
+    ):
+        """Export the model to ONNX format
+
+        The preprocessor must be a TorchSpectrogramPreprocessor with
+        torch.nn.Modules in preprocessor.pipeline['transform'].transforms
+        (see example below)
+
+        See also: to_onnx_model() to create opensoundscape.ONNXModel for inference
+
+        Requires that onnx, onnxruntime, and onnxscript are packages are installed
+
+        Args:
+            path: file path to save the ONNX model
+                pass None to return an in-memory torch.onnx.ONNXProgram object without saving to disk
+            activation_layer: if provided, applies an activation layer to classifier outputs
+                options: 'softmax', 'sigmoid', or None [default: None]
+            include_preprocessor_output: if True, includes the output of the preprocessor
+                in the ONNX model outputs as key "preprocessor" [default: True]
+            include_embedding_output: if True, includes the output of the embedding layer
+                in the ONNX model outputs as key "embedding" [default: True]
+            include_classifier_output: if True, includes the output of the classifier
+                in the ONNX model outputs as key "classifier" [default: True]
+            **kwargs: additional keyword arguments passed to
+                opensoundscape.ml.export.to_onnx_program()
+        Returns:
+            onnx_program: a torch.onnx.ONNXProgram object
+
+        Example:
+
+        Exporting an EfficientNet model to ONNX format:
+        ```python
+        from opensoundscape import CNN, preprocessors
+
+        model = CNN(
+            architecture="efficientnet_b0",
+            classes=[0, 1, 2, 3],
+            sample_duration=3,
+            preprocessor_cls=preprocessors.TorchSpectrogramPreprocessor,
+            sample_rate=32000,
+        )
+        onnx_program = model.save_onnx("./opso_efficientnet.onnx")
+        ```
+
+        Using the saved model for inference with onnx runtime:
+
+        ```python
+        import onnx, onnxruntime
+        import numpy as np
+
+        combined_model = onnx.load("opso_efficientnet.onnx")
+        output_names = [node.name for node in combined_model.graph.output]
+
+        onnx.checker.check_model(combined_model)
+
+
+        EP_list = ["CPUExecutionProvider"]  # ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        ort_session = onnxruntime.InferenceSession("opso_efficientnet.onnx", providers=EP_list)
+
+        # make up some random inputs
+        audio_samples_per_input = (
+            combined_model.graph.input[0].type.tensor_type.shape.dim[2].dim_value
+        )
+        batch_size = 3
+        input_batched = np.random.rand(batch_size, 1, audio_samples_per_input).astype(
+            np.float32
+        )
+
+        # compute ONNX Runtime output prediction
+        ort_inputs = {ort_session.get_inputs()[0].name: input_batched}
+        ort_outs = ort_session.run(None, ort_inputs)
+
+        # restore the name-value dictionary mapping of outputs
+        outs_dict = {name: ort_outs[i] for i, name in enumerate(output_names)}
+        print(f"shape of outputs for inference on one batch of batch size {batch_size}:")
+        print({k: v.shape for k, v in outs_dict.items()})
+        ```
+
+        Example 2: Exporting a model with customized preprocessing transforms
+
+        ```python
+        from opensoundscape import CNN, preprocessors
+
+        model = CNN(
+            architecture="efficientnet_b0",
+            classes=[0, 1, 2, 3],
+            sample_duration=3,
+            preprocessor_cls=preprocessors.TorchSpectrogramPreprocessor,
+            sample_rate=32000,
+            bandpass_range=(3000, 10000),
+            lower_dB_range=-30,
+            rescale_mean_sd=(-30, 20),
+            spec_nfft=512,
+            spec_window_length=512,
+            spec_hop_length=128,
+            # resize_ft=(200, 512), # using resize_ft breaks serialization for json save/load!
+            n_mels=64,
+        )
+        onnx_program = model.save_onnx("./opso_efficientnet_melspec.onnx")
+        ```
+
+        Example 3: Writing a custom list of preprocessing transforms
+
+        ```python
+        import torchaudio
+        from opensoundscape import CNN, preprocessors
+        model = CNN("resnet18", classes=[0], sample_duration=5, sample_rate=32000)
+        # custom list of torchaudio and torchvision transforms
+        my_transforms = [
+            torchaudio.transforms.Spectrogram(
+                n_fft=512,
+                win_length=512,
+                hop_length=128,
+                center=False, #highly recommended because default=True will zero-pad, creating extra columns
+            ),
+            torchaudio.transforms.AmplitudeToDB(top_db=80),
+        ]
+        model.preprocessor = preprocessors.TorchSpectrogramPreprocessor(
+            sample_rate=32000,
+            sample_duration=model.preprocessor.sample_duration,
+            torch_transforms=my_transforms,
+        )
+        onnx_program = model.save_onnx("./opso_efficientnet_custom.onnx")
+        ```
+        """
+        try:
+            import onnx
+        except ImportError as e:
+            raise ImportError(
+                "onnx package is required for ONNX export. Please install to use this feature. "
+                "For example `pip install opensoundscape[onnx]`"
+            ) from e
+
+        # give helpful error if preprocessor is not TorchSpectrogramPreprocessor
+        # or if preprocessor.pipeline['transform'].transforms is not accessible
+        assert isinstance(
+            self.preprocessor,
+            opensoundscape.preprocess.preprocessors.TorchSpectrogramPreprocessor,
+        ), """ONNX export only supported for TorchSpectrogramPreprocessor in which
+            preprocessor.pipeline["transform"].transforms contains a list of torch.nn.Modules
+            that preprocess the audio waveform signal into the model input format (eg spectrograms).
+            """
+
+        try:
+            transforms = self.preprocessor.pipeline["transform"].transforms
+        except AttributeError as e:
+            raise AttributeError(
+                """Could not access self.preprocessor.pipeline['transform'].transforms. 
+                ONNX export only supported for TorchSpectrogramPreprocessor in which
+                preprocessor.pipeline['transform'].transforms contains a list of
+                torch.nn.Modules that preprocess the audio waveform signal into the model
+                input format (eg spectrograms).
+                """
+            ) from e
+
+        n_audio_samples_per_input = int(
+            self.preprocessor.sample_rate * self.preprocessor.sample_duration
+        )
+        # set network to evaluation mode
+        self.network.eval()
+
+        # create torch.onnx.ONNXProgram composing the preprocessor and the network
+        onnx_program = opensoundscape.ml.export.to_onnx_program(
+            preprocessing_transforms=transforms,
+            torch_model=self.network,
+            input_length=n_audio_samples_per_input,
+            activation_layer=activation_layer,
+            include_embedding_output=include_embedding_output,
+            include_classifier_output=include_classifier_output,
+            include_preprocessor_output=include_preprocessor_output,
+            **kwargs,
+        )
+        if path is not None:
+            # save model to disk
+            onnx_program.save(path)
+
+            # re-load model to add metadata
+            om = onnx.load(path)
+
+            # add metadata properties
+            meta = om.metadata_props.add()
+            meta.key = "sample_duration"
+            meta.value = str(self.preprocessor.sample_duration)
+            meta = om.metadata_props.add()
+            meta.key = "sample_rate"
+            meta.value = str(self.preprocessor.sample_rate)
+            meta = om.metadata_props.add()
+            meta.key = "classes"
+            meta.value = json.dumps(self.classes)
+            if include_classifier_output:
+                meta = om.metadata_props.add()
+                meta.key = "class_outputs_key"
+                meta.value = "classifier"
+            if include_embedding_output:
+                meta = om.metadata_props.add()
+                meta.key = "embedding_outputs_key"
+                meta.value = "embedding"
+
+            # re save model with metadata
+            onnx.save(om, path)
+
+        return onnx_program
+
+    @property
+    def sample_duration(self):
+        return self.preprocessor.sample_duration
+
+    # setter
+    @sample_duration.setter
+    def sample_duration(self, duration):
+        self.preprocessor.sample_duration = duration
+
+    @property
+    def sample_rate(self):
+        return self.preprocessor.sample_rate
+
+    @sample_rate.setter
+    def sample_rate(self, rate):
+        self.preprocessor.sample_rate = rate
+
 
 # alias for convenience
-CNN = SpectrogramClassifier
-register_model_cls(CNN)
+@register_model_cls
+class CNN(SpectrogramClassifier):
+    pass
+
+
 CNN.__doc__ = SpectrogramClassifier.__doc__
+CNN.__init__.__doc__ = SpectrogramClassifier.__init__.__doc__
 
 
 def _check_classes_inference(samples, model_classes):
@@ -2697,153 +2949,21 @@ def use_resample_loss(model, train_df):
     model.loss_fn = ResampleLoss(class_frequency)
 
 
-@register_model_cls
-class InceptionV3(SpectrogramClassifier):
-    """Child of SpectrogramClassifier class for InceptionV3 architecture"""
-
-    def __init__(
-        self,
-        classes,
-        sample_duration,
-        single_target=False,
-        freeze_feature_extractor=False,
-        weights="DEFAULT",
-        sample_width=299,
-        sample_height=299,
-        **kwargs,
-    ):
-        """Model object for InceptionV3 architecture subclassing CNN
-
-        See opensoundscape.org for exaple use.
-
-        Args:
-            classes:
-                list of output classes (usually strings)
-            sample_duration: duration in seconds of one audio sample
-            single_target: if True, predict exactly one class per sample
-                [default:False]
-            freeze-feature_extractor:
-                if True, feature weights don't have
-                gradient, and only final classification layer is trained
-            weights:
-                string containing version name of the pre-trained classification weights to use for
-                this architecture. if 'DEFAULT', model is loaded with best available weights (note
-                that these may change across versions). Pre-trained weights available for each
-                architecture are listed at https://pytorch.org/vision/stable/models.html
-            sample_height: height of input image in pixels
-            sample_width: width of input image in pixels
-            **kwargs passed to SpectrogramClassifier.__init__()
-
-        Note: InceptionV3 architecture implementation assumes channels=3
-        """
-
-        self.classes = classes
-
-        architecture = inception_v3(
-            len(self.classes),
-            freeze_feature_extractor=freeze_feature_extractor,
-            weights=weights,
-        )
-        architecture.constructor_name = "inception_v3"
-
-        if "architecture" in kwargs:
-            kwargs.pop("architecture")
-
-        super().__init__(
-            architecture=architecture,
-            classes=classes,
-            sample_duration=sample_duration,
-            single_target=single_target,
-            height=sample_height,
-            width=sample_width,
-            channels=3,
-            **kwargs,
-        )
-        self.name = "InceptionV3"
-
-    def training_step(self, samples, batch_idx):
-        """Training step for pytorch lightning
-
-        Args:
-            batch: a batch of data from the DataLoader
-            batch_idx: index of the batch
-
-        Returns:
-            loss: loss value for the batch
-        """
-        batch_tensors, batch_labels = samples
-        batch_tensors = batch_tensors.to(self.device)
-        batch_labels = batch_labels.to(self.device)
-
-        batch_size = len(batch_tensors)
-
-        # automatic mixed precision
-        self.scaler = torch.amp.GradScaler(enabled=self.use_amp)
-        if "cuda" in str(self.device):
-            device_type = "cuda"
-            dtype = torch.float16
-        else:
-            device_type = "cpu"
-            dtype = torch.bfloat16
-        with torch.autocast(device_type=device_type, dtype=dtype):
-            inception_outs = self.network(batch_tensors)
-            logits = inception_outs.logits
-            aux_logits = inception_outs.aux_logits
-
-            loss1 = self.loss_fn(logits, batch_labels)
-            loss2 = self.loss_fn(aux_logits, batch_labels)
-            loss = loss1 + 0.4 * loss2
-        if not self.lightning_mode:
-            # if not using Lightning, we manually call
-            # loss.backward() and optimizer.step()
-            # Lightning does this behind the scenes
-            self.scaler.scale(loss).backward()
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-            self.optimizer.zero_grad()  # set_to_none=True here can modestly improve performance
-        # else, Lightning handles optimization steps
-
-        # compute and log any metrics in self.torch_metrics
-        batch_metrics = {
-            f"train_{name}": metric.to(self.device)(
-                logits.detach(), batch_labels.detach().int()
-            ).cpu()
-            for name, metric in self.torch_metrics.items()
-        }
-
-        if self.lightning_mode:
-            self.log(
-                f"train_loss",
-                loss,
-                on_step=True,
-                on_epoch=True,
-                batch_size=len(batch_tensors),
-            )
-            self.log_dict(
-                batch_metrics, on_epoch=True, on_step=False, batch_size=batch_size
-            )
-        return loss
-
-    @classmethod
-    def from_torch_dict(self):
-        raise NotImplementedError(
-            "Creating InceptionV3 from torch dict is not implemented."
-        )
-
-
 def load_model(path, device=None, unpickle=True):
-    """load a saved model object
+    """load a saved model object from a file
 
-    This function handles models saved either as pickled objects or as a dictionary
-    including weights, preprocessing parameters, architecture name, etc.
+    This function handles models saved with model.save() either as pickled objects (pickle=True)
+    or as a dictionary (pickle=False) including weights, preprocessing parameters, architecture name, etc.
 
     Note that pickled objects may not load properly across different versions of
-    OpenSoundscape, while the dictionary format does not retain the full training state
-    for resuming model training.
+    OpenSoundscape. However, the dictionary format does not retain the full training state
+    for resuming model training. Therefore, we advise saving with pickle=True for resuming training
+    and with pickle=False when and saving models for future use.
 
     Args:
         path: file path of saved model
-        device: which device to load into, eg 'cuda:1'
+        device: which device to load into,
+            can be string (eg 'cuda:0', 'mps', 'cpu', 'cuda:1', 'cuda') or torch.device object.
             [default: None] will choose first gpu if available, otherwise cpu
         unpickle: if True, passes `weights_only=False` to torch.load(). This is necessary if the
         model was saved with`pickle=True`, which saves the entire model object.
@@ -2852,50 +2972,78 @@ def load_model(path, device=None, unpickle=True):
     Returns:
         a model object with loaded weights
     """
-    try:
-        # load the entire pickled model object from a file and
-        # move the model to the desired torch "device" (eg cpu or cuda for gpu)
-        # by default, will choose cuda:0 if cuda is available,
-        # otherwise mps (Apple Silicon) if available, otherwise cpu
-        if device is None:
-            device = _gpu_if_available()
-        loaded_content = torch.load(
-            path,
-            # loading directly to other devices can cause issues if there are any tensors that should stay on cpu
-            map_location="cpu",
-            weights_only=not unpickle,
-        )
+    # auto-select gpu when available, if device is not specified
+    if device is None:
+        device = _gpu_if_available()
 
-        if isinstance(loaded_content, dict):
-            # warn the user if loaded model's opso version doesn't match the current one
-            _version_mismatch_warn(loaded_content.pop("opensoundscape_version"))
+    # loading directly to other devices can cause issues if there are any tensors that should stay on cpu
+    # therefore we first load the saved content to cpu, then move the model to the desired device at the end
+    loaded_content = torch.load(
+        path,
+        map_location="cpu",
+        weights_only=not unpickle,
+    )
+
+    # the loaded content can either be an entire pickled model object or a dictionary specifying how to construct the model
+    if isinstance(loaded_content, dict):
+        # user saved with pickle=False. Reconstruct from dictionary
+        # warn the user if loaded model's opso version doesn't match the current one
+        if "opensoundscape_version" in loaded_content:
+            model_opso_version = loaded_content.pop("opensoundscape_version")
+        else:
+            # unknown version
+            raise ValueError(
+                """The model did not contain sufficient information to load. 
+                It was likely saved by an early version of OpenSoundscape that is no longer
+                supported. Consider extracting the weights dictionary with torch.load(path) and
+                manually creating a model with the same architecture and preprocessing
+                parameters."""
+            )
+        _version_mismatch_warn(model_opso_version)
+
+        # find the model class by name
+        if "class" in loaded_content:
             model_cls = MODEL_CLS_DICT[loaded_content.pop("class")]
-            model = model_cls(**loaded_content)
-            model.network.load_state_dict(loaded_content["weights"])
-        else:  # entire pickled object was loaded
-            _version_mismatch_warn(loaded_content.opensoundscape_version)
-            model = loaded_content
+        else:
+            warnings.warn("Class not specified, assuming CNN")
+            model_cls = CNN
+        state_dict = loaded_content.pop("weights")
 
-        # now we can set the selected device
-        model.device = device
-        model.network.to(device)
+        # initialize the model class from the dictionary keys and load the weights
+        if version.parse(model_opso_version) < version.parse("0.13.0"):
+            # use backwards-compatible loading
+            pre_dict = loaded_content["preprocessor_dict"]
+            pre_dict["init_kwargs"]["sample_rate"] = None
+            pre_dict["pipeline"]["overlay"]["params"]["break_on_key"] = "overlay"
+            pre_dict["pipeline"]["load_audio"]["params"].pop("sample_rate")
+            pre_dict["init_kwargs"]["use_legacy_spectrogram"] = True
+            # arch_weights=None: pretrained weights would be overwritten by state_dict
+            # below, so avoid loading (and possibly downloading) them
+            model = model_cls(**loaded_content, sample_rate=None, arch_weights=None)
+            # formerly included conv1.bias but torchvision models create conv1.bias=None, which we now retain
+            original_conv1_bias = state_dict.pop("conv1.bias", None)
+            model.network.load_state_dict(state_dict)
+            if original_conv1_bias is not None:
+                model.network.conv1.bias = torch.nn.Parameter(original_conv1_bias)
 
-        model.device = device
-        return model
+            # we inverted the default spectrogram values in 0.7.0
+            if version.parse(model_opso_version) < version.parse("0.7.0"):
+                model.preprocessor.pipeline.to_tensor.set(invert=True)
 
-    except ModuleNotFoundError as e:
-        raise ModuleNotFoundError(
-            """
-            This model file could not be loaded in this version of
-            OpenSoundscape. You may need to load the model with the version
-            of OpenSoundscape that created it and torch.save() the
-            model.network.state_dict(), then load the weights with model.load_weights
-            in the current OpenSoundscape version (where model is a new instance of 
-            this class). If you do this, make sure to
-            re-create any specific preprocessing steps that were used in the
-            original model. See the `Predict with pre-trained CNN` tutorial for details.
-            """
-        ) from e
+        else:
+            # arch_weights=None: avoid loading/downloading pretrained weights that
+            # are immediately overwritten by the saved state_dict
+            model = model_cls(**loaded_content, arch_weights=None)
+            model.network.load_state_dict(state_dict)
+
+    else:  # entire pickled object was saved and loaded
+        _version_mismatch_warn(loaded_content.opensoundscape_version)
+        model = loaded_content
+
+    # now we can move the network to the user-specified device
+    model.network.to(device)
+
+    return model
 
 
 def _gpu_if_available():
