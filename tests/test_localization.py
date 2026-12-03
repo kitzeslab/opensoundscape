@@ -664,7 +664,7 @@ def test_cc_threshold_mask_receivers(LOCA_2021_aru_coords, LOCA_2021_detections)
         detections=LOCA_2021_detections,
         min_n_receivers=4,
         max_receiver_dist=30,
-        localization_algorithm="gillette",
+        localization_algorithm="least_squares",  # gillette requires dim+2=5 receivers in 3D
         cc_filter="phat",
         cc_threshold=0.05,
         return_unlocalized=True,
@@ -915,3 +915,52 @@ def test_noisy_error_bounded_by_noise(algorithm, dim, reference):
         noise = rng.normal(0, 1e-4, len(t)); noise[ref] = 0
         est = ALGORITHMS[algorithm](rec, t + noise, C)
         assert np.linalg.norm(est - src) < MAX_ERR_M
+
+
+# --- minimum number of receivers (dim+1) ---
+# With exactly dim+1 receivers the TDOA equations generally have two valid
+# solutions, so the true source location is not uniquely recoverable. We therefore
+# check that algorithms return a solution consistent with the TDOAs, rather than
+# that they recover the true source.
+
+
+def _dim_plus_one_case(rng, dim):
+    rec = _random_array(rng, dim, dim + 1)
+    src = rng.uniform(10, 90, dim)  # source inside the array
+    return rec, src, _tdoas(rec, src, "random", rng)
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_gillette_requires_dim_plus_2_receivers(dim):
+    """gillette is underdetermined with dim+1 receivers: raise (direct call)
+    or warn and return None (via localize())"""
+    rec, _, t = _dim_plus_one_case(np.random.default_rng(0), dim)
+    with pytest.raises(ValueError):
+        localization_algorithms.gillette_localize(rec, t, C)
+    with pytest.warns(UserWarning):
+        est = localization_algorithms.localize(rec, t, "gillette", C)
+    assert est is None
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_least_squares_dim_plus_1_receivers_fits_tdoas(dim):
+    """with dim+1 receivers, least_squares should return a location whose
+    predicted TDOAs match the observed TDOAs (it may be the mirror solution)"""
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec, _, t = _dim_plus_one_case(rng, dim)
+        est = localization_algorithms.localize(rec, t, "least_squares", C)
+        d = np.linalg.norm(rec - est, axis=1)
+        ref = np.argmin(np.abs(t))
+        assert np.max(np.abs((d - d[ref]) / C - t)) * C < 1e-3  # within 1 mm
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_soundfinder_dim_plus_1_receivers_returns_location(dim):
+    """soundfinder is supported with dim+1 receivers: it should return a finite
+    location of the right shape (which of the two solutions it returns is not tested)"""
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec, _, t = _dim_plus_one_case(rng, dim)
+        est = np.asarray(localization_algorithms.localize(rec, t, "soundfinder", C))
+        assert est.shape == (dim,) and np.all(np.isfinite(est))
