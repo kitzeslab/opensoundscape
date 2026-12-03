@@ -20,15 +20,9 @@ def metadata_wav_str():
 
 
 @pytest.fixture()
-def new_metadata_wav_str(request):
-    path = "tests/audio/new_metadata.wav"
-
-    def fin():
-        Path("tests/audio/new_metadata.wav").unlink()
-
-    request.addfinalizer(fin)
-
-    return path
+def new_metadata_wav_str(tmp_path):
+    # per-test temp dir: safe for parallel (pytest-xdist) runs
+    return str(tmp_path / "new_metadata.wav")
 
 
 @pytest.fixture()
@@ -67,16 +61,9 @@ def not_a_file_str():
 
 
 @pytest.fixture()
-def out_path(request):
-    path = Path("tests/audio/audio_out")
-    if not path.exists():
-        path.mkdir()
-
-    def fin():
-        if path.exists():
-            path.rmdir()
-
-    request.addfinalizer(fin)
+def out_path(tmp_path):
+    path = tmp_path / "audio_out"
+    path.mkdir()
     return path
 
 
@@ -104,15 +91,9 @@ def multichannel_audio():
 
 
 @pytest.fixture()
-def tmp_dir(request):
-    path = Path("tests/audio_out")
-    if not path.exists():
-        path.mkdir()
-
-    def fin():
-        path.rmdir()
-
-    request.addfinalizer(fin)
+def tmp_dir(tmp_path):
+    path = tmp_path / "audio_out"
+    path.mkdir()
     return path
 
 
@@ -1210,7 +1191,26 @@ def test_estimate_delay_return_cc_max(veryshort_audio):
     assert math.isclose(delay, 0, abs_tol=1e-6)
 
 
-def test_from_url_multichannel_to_mono():
+def test_from_url_multichannel_to_mono(monkeypatch, stereo_wav_str):
+    """from_url sums a multi-channel (2-channel) audio file to 1 channel, ensuring resolution of #837
+
+    the download is mocked with a local stereo file; see
+    test_from_url_multichannel_to_mono_real_url for the real download
+    """
+    import io
+    import urllib.request
+
+    with open(stereo_wav_str, "rb") as f:
+        stereo_bytes = f.read()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url: io.BytesIO(stereo_bytes))
+    a = Audio.from_url("https://example.com/stereo.wav")
+    assert isinstance(a, Audio)
+    assert a.samples.ndim == 1
+    assert len(a.samples) == len(Audio.from_file(stereo_wav_str).samples)
+
+
+@pytest.mark.network
+def test_from_url_multichannel_to_mono_real_url():
     """note: test will fail if the file is removed from xeno-canto
     or is inaccessible at this url
 

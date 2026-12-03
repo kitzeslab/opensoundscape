@@ -27,8 +27,41 @@ branch to remote using `git push -u origin feature_branch_name`. To merge a
 feature branch into the development branch, use the GitHub
 web interface to create a merge or a pull request. Before opening a PR, do the following to
 ensure the code is consistent with the rest of the package:
-* Run the test suite using `uv run pytest`
+* Run the test suite using `uv run pytest` (see [Running tests](#running-tests) for faster options)
 * Format the code with `black` style (from the top level of the repo): `uv run black .`
+
+### Running tests
+
+`uv run pytest` runs the whole suite (about 1.5 minutes on an Apple Silicon laptop). Some tests are
+slow or need special resources, so they carry markers (registered in `pyproject.toml`) that let you
+select or skip them:
+
+| Marker | Meaning |
+|---|---|
+| `multiprocess` | spawns real worker processes (DataLoader or multiprocessing pool). Slow on macOS/Windows, where the `spawn` start method re-imports torch in each worker (about 9 s per test) |
+| `network` | allowed to download from the internet (real pretrained weights, a URL) |
+| `gpu` | always uses the default accelerator (cuda/mps), even when `OPSO_TEST_FORCE_CPU=1` |
+
+Common workflows:
+
+```bash
+uv run pytest -m "not multiprocess"          # skip the slow worker-process tests
+uv run pytest -m network                     # run only the tests that really download
+uv run pytest -n auto                        # run in parallel with pytest-xdist
+uv run pytest tests/test_cnn.py -k predict   # one file / name filter
+uv run pytest --durations=15                 # report the 15 slowest tests
+OPSO_TEST_FORCE_CPU=1 uv run pytest          # force cpu, as on CI
+```
+
+Notes:
+* **Downloads are blocked by default.** A test that is not marked `network` fails with
+  "Network access attempted" if it downloads pretrained weights or fetches a URL. In tests, create models
+  with `arch_weights=None` (or `weights=None` for architecture functions), or mock the download.
+* **Device.** By default tests use the available accelerator (cuda/mps), so local runs can catch
+  accelerator-specific bugs. Set `OPSO_TEST_FORCE_CPU=1` to run everything on the cpu. CI (Ubuntu) has no GPU, so it
+  runs on the cpu.
+* **Temporary files.** Use pytest's `tmp_path` fixture rather than fixed paths in the repo, so tests are safe to run in parallel with `-n`.
+* Shared fixtures, markers, and the download guard live in `tests/conftest.py`.
 
 ### Contributing to documentation
 

@@ -298,6 +298,7 @@ def test_from_spectrogram_classifier_similar_values():
         sample_duration=3,
         preprocessor_cls=preprocessors.TorchSpectrogramPreprocessor,
         sample_rate=32000,
+        arch_weights=None,
     )
     torch_onnx_program = model.save_onnx(path=None)  # , **save_onnx_kwargs)
     torch_onnx_program.optimize()

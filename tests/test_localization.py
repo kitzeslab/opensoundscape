@@ -501,6 +501,7 @@ def test_SpatialEvent_estimate_delays_auto_timestamps(LOCA_2021_aru_coords):
     assert np.allclose(event.tdoas, true_TDOAS, atol=0.01)
 
 
+@pytest.mark.multiprocess
 def test_localization_pipeline_parallelized(LOCA_2021_aru_coords, LOCA_2021_detections):
     array = localization.SynchronizedRecorderArray(file_coords=LOCA_2021_aru_coords)
     localized_events = array.localize_detections(

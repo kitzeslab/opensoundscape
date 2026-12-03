@@ -1,5 +1,3 @@
-from copy import copy
-from pathlib import Path
 
 import pytest
 import math
@@ -10,11 +8,9 @@ import torch
 from opensoundscape.preprocess import preprocessors, actions, action_functions
 from opensoundscape.preprocess.preprocessors import (
     SpectrogramPreprocessor,
-    AudioPreprocessor,
     AudioAugmentationPreprocessor,
 )
 from opensoundscape.preprocess.utils import PreprocessingError
-import warnings
 from opensoundscape.audio import Audio
 from opensoundscape.sample import AudioSample
 from opensoundscape.utils import make_clip_df, set_seed
@@ -55,27 +51,13 @@ def train_df():
 
 
 @pytest.fixture()
-def temp_json_path(request):
-    path = Path("tests/tmp_preprocessor.json")
-
-    # remove this after tests are complete
-    def fin():
-        path.unlink()
-
-    request.addfinalizer(fin)
-    return path
+def temp_json_path(tmp_path):
+    return tmp_path / "tmp_preprocessor.json"
 
 
 @pytest.fixture()
-def temp_yaml_path(request):
-    path = Path("tests/tmp_preprocessor.yaml")
-
-    # remove this after tests are complete
-    def fin():
-        path.unlink()
-
-    request.addfinalizer(fin)
-    return path
+def temp_yaml_path(tmp_path):
+    return tmp_path / "tmp_preprocessor.yaml"
 
 
 @pytest.fixture()
