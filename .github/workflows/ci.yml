@@ -17,27 +17,24 @@ jobs:
     
     steps:
       - uses: actions/checkout@v2
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v2
-        with:
-          python-version: ${{ matrix.python-version }}
       - name: Update package list for apt-get
         run: sudo apt-get update
       - name: Install libsndfile1
         run: sudo apt-get install libsndfile1
       - name: Install ffmpeg
         run: sudo apt-get install -y ffmpeg
-      - name: Install poetry
-        run: curl -sSL https://install.python-poetry.org | python
-      - name: Poetry install
-      # include extras
-        run: /home/runner/.local/bin/poetry install
-      - name: Workaround for missing pytorch dependencies during poetry install
-        run: /home/runner/.local/bin/poetry run pip install torch
-      - name: Poetry run pytest
-        run: /home/runner/.local/bin/poetry run pytest
-      - name: Poetry run black check
-        run: /home/runner/.local/bin/poetry run black . --check --diff
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Run pytest
+        run: uv run pytest
+      - name: Run black check
+        run: uv run black . --check --diff
+      - name: Build package
+        run: uv build
   # temporarily disabling macos tests as they are failing due to mps out of memory errors
   # that we can't seem to fix. - SL 2024-06-21
   # test_macos:
@@ -57,19 +54,19 @@ jobs:
   #       run: brew install libsndfile
   #     - name: Install ffmpeg v4
   #       run: brew install ffmpeg
-  #     - name: Install poetry
-  #       run: curl -sSL https://install.python-poetry.org | python
-  #     - name: Poetry install
-  #       run: /Users/runner/.local/bin/poetry install
-  #     - name: Workaround for missing pytorch dependencies during poetry install
-  #       run: /Users/runner/.local/bin/poetry run pip install torch
-  #     - name: Poetry run pytest
-  #       run: /Users/runner/.local/bin/poetry run pytest
-  #     - name: Poetry run black check
-  #       run: /Users/runner/.local/bin/poetry run black . --check --diff
+  #     - name: Install uv
+  #       run: curl -sSL https://install.python-uv.org | python
+  #     - name: uv install
+  #       run: /Users/runner/.local/bin/uv install
+  #     - name: Workaround for missing pytorch dependencies during uv install
+  #       run: /Users/runner/.local/bin/uv run pip install torch
+  #     - name: uv run pytest
+  #       run: /Users/runner/.local/bin/uv run pytest
+  #     - name: uv run black check
+  #       run: /Users/runner/.local/bin/uv run black . --check --diff
 ## ------------------------------------------------------------------------
 ## The below job installs opensoundscape on a windows machine using WSL.
-## It is commented out, as it keeps hanging on the final step 'Poetry run pytest'
+## It is commented out, as it keeps hanging on the final step 'uv run pytest'
 ## even if only one test (that passes) is run instead of whole suite (e.g. run pytest tests/test_helpers.py)
 ## the job hangs and is eventually auto-killed by the github runner.
 # ## Louis F-H Nov 2022
@@ -96,11 +93,11 @@ jobs:
 #           ffmpeg -version
 #       - name: print python version
 #         run: python3 --version 
-#       - name: Install poetry
-#         run: curl -sSL https://install.python-poetry.org | python3
-#       - name: Poetry install
-#         run: /root/.local/bin/poetry install
-#       - name: Poetry run black check
-#         run: /root/.local/bin/poetry run black . --check --diff
-#       - name: Poetry run pytest
-#         run: /root/.local/bin/poetry run pytest tests/test_datasets.py
+#       - name: Install uv
+#         run: curl -sSL https://install.python-uv.org | python3
+#       - name: uv install
+#         run: /root/.local/bin/uv install
+#       - name: uv run black check
+#         run: /root/.local/bin/uv run black . --check --diff
+#       - name: uv run pytest
+#         run: /root/.local/bin/uv run pytest tests/test_datasets.py

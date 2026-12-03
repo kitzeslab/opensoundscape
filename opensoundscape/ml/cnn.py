@@ -2437,7 +2437,7 @@ class SpectrogramClassifier(SpectrogramModule):
 
             if cam is not None:
                 if classes is None:  # selects highest scoring class per sample
-                    batch_maps = pd.Series({None: cam(batch_tensors)})
+                    batch_maps = pd.Series({None: cam(batch_tensors, targets=None)})
                 else:  # one activation map per class
                     batch_maps = pd.Series(
                         {c: cam(batch_tensors, targets=target(c)) for c in classes}

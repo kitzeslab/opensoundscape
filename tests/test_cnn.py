@@ -176,9 +176,10 @@ def test_save_load(model_save_path):
         sample_duration=3,
         sample_rate=22050,
         arch_weights=None,
+        device='cpu',
     )
     m.save(model_save_path)
-    m2 = cnn.SpectrogramClassifier.load(model_save_path)
+    m2 = cnn.SpectrogramClassifier.load(model_save_path,device='cpu')
     assert m2.classes == classes
     assert type(m2) == cnn.SpectrogramClassifier
     assert m2.preprocessor.sample_duration == 3
@@ -1146,8 +1147,8 @@ def test_save_and_load_weights(model_save_path):
     model1 = cnn.CNN(arch, classes=["a", "b"], sample_duration=5.0, sample_rate=22050)
     model1.load_weights(model_save_path)
     assert np.array_equal(
-        model.network.state_dict()["conv1.weight"].numpy(),
-        model1.network.state_dict()["conv1.weight"].numpy(),
+        model.network.to("cpu").state_dict()["conv1.weight"].numpy(),
+        model1.network.to("cpu").state_dict()["conv1.weight"].numpy(),
     )
 
 
