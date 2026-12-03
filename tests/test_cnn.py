@@ -38,28 +38,76 @@ from opensoundscape.utils import make_clip_df, identity
 class _RecordingLogger(BaseLogger):
     def __init__(self):
         self.events = []
+        self.messages = []
         self.metrics = []
 
     def setup(self, model=None, stage=None, **kwargs):
         self.events.append(("setup", stage))
 
-    def log(self, metrics, step=None, **kwargs):
+    def log(self, message, step=None, **kwargs):
+        self.messages.append((message, step, kwargs))
+
+    def log_metrics(self, metrics, step=None, **kwargs):
         self.metrics.append((metrics, step))
 
     def finish(self, model=None, stage=None, **kwargs):
         self.events.append(("finish", stage))
 
 
+@pytest.fixture(autouse=True)
+def _use_untrained_architectures_by_default(monkeypatch, request):
+    if request.node.get_closest_marker("network") is not None:
+        return
+
+    original_init = cnn.SpectrogramModule.__init__
+
+    def init_without_download(self, *args, **kwargs):
+        if kwargs.get("arch_weights", "DEFAULT") == "DEFAULT":
+            kwargs["arch_weights"] = None
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cnn.SpectrogramModule, "__init__", init_without_download)
+
+
 def test_file_logger_writes_timestamped_records(tmp_path):
     log_file = tmp_path / "logs" / "training.log"
     logger = FileLogger(log_file)
 
-    logger.log({"loss": 0.25}, step=4)
+    logger.log_metrics({"loss": 0.25}, step=4)
 
     line = log_file.read_text(encoding="utf-8").strip()
     timestamp, record = line.split(" ", maxsplit=1)
     assert re.match(r"\d{4}-\d\d-\d\dT", timestamp)
     assert json.loads(record) == {"loss": 0.25, "step": 4}
+
+
+def test_file_logger_writes_timestamped_messages(tmp_path):
+    log_file = tmp_path / "training.log"
+    FileLogger(log_file).log("loss plateaued", step=4, action="reduce_lr")
+
+    timestamp, record = log_file.read_text(encoding="utf-8").strip().split(" ", 1)
+    assert re.match(r"\d{4}-\d\d-\d\dT", timestamp)
+    assert json.loads(record) == {
+        "message": "loss plateaued",
+        "step": 4,
+        "action": "reduce_lr",
+    }
+
+
+def test_file_logger_writes_training_config(tmp_path):
+    class Model:
+        def _generate_training_cfg_dict(self):
+            return {"architecture": "resnet18", "classes": ["bird"]}
+
+    log_file = tmp_path / "training.log"
+    FileLogger(log_file).setup(model=Model(), stage="train")
+
+    record = json.loads(log_file.read_text(encoding="utf-8").split(" ", 1)[1])
+    assert record == {
+        "message": "Training configuration",
+        "stage": "train",
+        "config": {"architecture": "resnet18", "classes": ["bird"]},
+    }
 
 
 @pytest.fixture()
@@ -245,35 +293,29 @@ def test_save_load(model_save_path):
     assert are_state_dicts_close(m.network.state_dict(), m2.network.state_dict())
 
 
-def test_save_drops_logger_and_restores_original_hooks(model_save_path):
+def test_save_drops_logger_without_mutating_original_hooks(model_save_path):
     model = cnn.CNN(
         architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
     )
     logger = FileLogger(model_save_path.parent / "training.log")
     model.logger = logger
-    model._active_logger = logger
-    model._logger_operation_depth = 1
-    model._logger_operation_stage = "train"
+    model._logger_operation_active = True
     handle = model.network.register_forward_hook(lambda module, inputs, output: None)
     hook_registry = model.network._forward_hooks
 
     model.save(model_save_path, pickle=True)
 
     assert model.logger is logger
-    assert model._active_logger is logger
-    assert model._logger_operation_depth == 1
-    assert model._logger_operation_stage == "train"
+    assert model._logger_operation_active is True
     assert model.network._forward_hooks is hook_registry
     assert handle.id in model.network._forward_hooks
     loaded = cnn.load_model(model_save_path)
     assert loaded.logger is None
-    assert not hasattr(loaded, "_active_logger")
-    assert not hasattr(loaded, "_logger_operation_depth")
-    assert not hasattr(loaded, "_logger_operation_stage")
+    assert not hasattr(loaded, "_logger_operation_active")
     assert not loaded.network._forward_hooks
 
 
-def test_save_restores_hooks_when_copy_fails(model_save_path, monkeypatch):
+def test_save_leaves_hooks_unchanged_when_copy_fails(model_save_path, monkeypatch):
     model = cnn.CNN(
         architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
     )
@@ -373,8 +415,6 @@ def test_train_wandb(train_df, temp_model_dir):
     session.finish()
 
     # clean up wandb files
-    import os
-
     shutil.rmtree("wandb", ignore_errors=True)
 
 
@@ -398,6 +438,7 @@ def test_base_logger_lifecycle_for_train_and_predict(train_df, temp_model_dir):
 
     assert logger.events == [("setup", "train"), ("finish", "train")]
     assert any("loss" in metrics and step == 0 for metrics, step in logger.metrics)
+    assert any("Step:" in message for message, _, _ in logger.messages)
 
     logger.events.clear()
     model.predict(
@@ -414,10 +455,10 @@ def test_base_logger_lifecycle_for_train_and_predict(train_df, temp_model_dir):
 
 def test_logger_finish_when_train_raises(train_df):
     class FailingLogger(_RecordingLogger):
-        def log(self, metrics, step=None, **kwargs):
+        def log_metrics(self, metrics, step=None, **kwargs):
             if "loss" in metrics:
                 raise RuntimeError("training log failed")
-            super().log(metrics, step=step, **kwargs)
+            super().log_metrics(metrics, step=step, **kwargs)
 
     model = cnn.CNN(
         architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
@@ -483,8 +524,54 @@ def test_logger_must_implement_base_logger():
         architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
     )
     model.logger = DuckLogger()
-    with pytest.raises(TypeError, match="model.logger must be an instance"):
+    with pytest.raises(TypeError, match="model.model_logger must be an instance"):
         model.predict([])
+
+
+def test_logger_lifecycle_nests_and_cleans_up_after_errors():
+    logger = _RecordingLogger()
+
+    class Model:
+        model_logger = logger
+
+        @os_logging.logger_lifecycle("train")
+        def train(self, fail=False):
+            return self.predict(fail=fail)
+
+        @os_logging.logger_lifecycle("predict")
+        def predict(self, fail=False):
+            if fail:
+                raise RuntimeError("operation failed")
+            return "done"
+
+    model = Model()
+    assert model.train() == "done"
+    assert logger.events == [("setup", "train"), ("finish", "train")]
+    assert not hasattr(model, "_logger_operation_active")
+
+    logger.events.clear()
+    with pytest.raises(RuntimeError, match="operation failed"):
+        model.train(fail=True)
+    assert logger.events == [("setup", "train"), ("finish", "train")]
+    assert not hasattr(model, "_logger_operation_active")
+
+
+def test_logger_lifecycle_cleans_state_when_setup_fails():
+    class SetupFailure(_RecordingLogger):
+        def setup(self, model=None, stage=None, **kwargs):
+            raise RuntimeError("setup failed")
+
+    class Model:
+        model_logger = SetupFailure()
+
+        @os_logging.logger_lifecycle("train")
+        def train(self):
+            raise AssertionError("method should not run")
+
+    model = Model()
+    with pytest.raises(RuntimeError, match="setup failed"):
+        model.train()
+    assert not hasattr(model, "_logger_operation_active")
 
 
 def test_wandb_watch_hooks_are_removed_after_training(
@@ -616,6 +703,28 @@ def test_wandb_watch_hooks_are_removed_when_setup_fails(train_df):
         for parameter in module.parameters(recurse=False)
     )
     assert not logger._watch_requested
+
+
+def test_wandb_logger_handles_integer_class_names(monkeypatch):
+    class Run:
+        def __init__(self):
+            self.records = []
+
+        def log(self, values, **kwargs):
+            self.records.append((values, kwargs))
+
+    class Model:
+        classes = [0]
+        preprocessor = SpectrogramPreprocessor(sample_duration=1.0, sample_rate=22050)
+
+    monkeypatch.setattr(os_logging, "wandb_table", lambda *args, **kwargs: "table")
+    run = Run()
+    logger = WandBLogger(run)
+    scores = pd.DataFrame({0: [0.9]}, index=["tests/audio/silence_10s.mp3"])
+
+    logger.log_predictions(scores, Model())
+
+    assert run.records[0][0] == {"Top_scoring_0": "table"}
 
 
 onnx_deps = pytest.mark.skipif(
@@ -1656,6 +1765,7 @@ def test_generate_cams_batch_size(test_df):
     _ = model.generate_cams(test_df, batch_size=2)
 
 
+@grad_cam_deps
 def test_generate_cams_forwards_num_workers(test_df, monkeypatch):
     """num_workers is passed through to the dataloader
 

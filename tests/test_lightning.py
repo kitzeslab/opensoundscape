@@ -1,9 +1,10 @@
-import pytest
-import pandas as pd
-from pathlib import Path
 import shutil
 
+import pandas as pd
+import pytest
+
 import opensoundscape
+from opensoundscape.logging import FileLogger, WandBLogger
 from opensoundscape.ml import lightning
 from opensoundscape.utils import make_clip_df
 
@@ -55,6 +56,8 @@ def test_lightning_spectrogram_module_init(model):
     assert model.hparams["architecture"] == "resnet18"
     assert model.hparams["classes"] == ["class0"]
     assert model.hparams["sample_duration"] == 1.0
+    assert model.model_logger is None
+    assert model.logger is None
 
 
 def test_lightning_spectrogram_module_save_load(model, model_save_dir):
@@ -67,7 +70,7 @@ def test_lightning_spectrogram_module_save_load(model, model_save_dir):
     assert m2.preprocessor.sample_duration == 5
 
 
-def test_lighting_spectrogram_module_from_cnn():
+def test_lighting_spectrogram_module_from_cnn(tmp_path):
     cnn = opensoundscape.ml.cnn.SpectrogramClassifier(
         architecture="resnet18",
         classes=["class0"],
@@ -75,16 +78,22 @@ def test_lighting_spectrogram_module_from_cnn():
         sample_rate=22050,
         arch_weights=None,
     )
+    logger = FileLogger(tmp_path / "training.log")
+    cnn.logger = logger
     model = lightning.LightningSpectrogramModule.from_model(cnn)
     assert model.preprocessor.sample_duration == 1.0
     assert model.preprocessor.to_dict() == cnn.preprocessor.to_dict()
     assert model.classes == cnn.classes
+    assert model.model_logger is logger
+    assert model.logger is None
     # compare state dict
     for k, v in model.network.state_dict().items():
         assert (v == cnn.network.state_dict()[k]).all()
 
 
 def test_lightning_spectrogram_module_train(model, train_df_clips, model_save_dir):
+    log_file = model_save_dir / "training.log"
+    model.model_logger = FileLogger(log_file)
     model.fit_with_trainer(
         train_df=train_df_clips,
         validation_df=train_df_clips,
@@ -93,9 +102,11 @@ def test_lightning_spectrogram_module_train(model, train_df_clips, model_save_di
         accelerator="cpu",
         save_path=model_save_dir,
     )
+    assert "Training configuration" in log_file.read_text(encoding="utf-8")
     # remove saved checkpoints after test
     for f in model_save_dir.glob("*.*"):
         f.unlink()
+    assert model.logger is not model.model_logger
 
 
 def test_lightning_spectrogram_module_train_wandb(
@@ -109,6 +120,7 @@ def test_lightning_spectrogram_module_train_wandb(
     except Exception:
         pytest.skip("Could not init wandb session")
 
+    model.model_logger = WandBLogger(session)
     model.fit_with_trainer(
         train_df=train_df_clips,
         validation_df=train_df_clips,
@@ -116,13 +128,10 @@ def test_lightning_spectrogram_module_train_wandb(
         batch_size=8,
         accelerator="cpu",
         save_path=model_save_dir,
-        wandb_session=session,
     )
     session.finish()
 
     # clean up wandb files
-    import os
-
     shutil.rmtree("wandb", ignore_errors=True)
 
 

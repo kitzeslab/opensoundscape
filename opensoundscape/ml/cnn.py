@@ -147,7 +147,7 @@ class SpectrogramModule(BaseModule):
                     width, height, channels, sample_rate, sample_shape, overlay_df
         """
         super().__init__()
-        self.logger = None
+        self._model_logger = None
         # don't allow ['file', 'start_time', 'end_time'] as class names since these are reserved for parsing samples dataframes
         if any(col in classes for col in ["file", "start_time", "end_time"]):
             raise ValueError(
@@ -241,9 +241,21 @@ class SpectrogramModule(BaseModule):
         # for single and multi-target classification
         # User can add/remove metrics as desired.
         self._init_torch_metrics()
-
         self.compute_per_class_metrics = True
         """if True, compute and log per-class metrics during training/validation"""
+
+    @property
+    def model_logger(self):
+        """OpenSoundscape logger used by shared model operations.
+
+        Lightning models keep this separate from ``LightningModule.logger``,
+        which is reserved for the Trainer's own logger.
+        """
+        return self._model_logger
+
+    @model_logger.setter
+    def model_logger(self, logger):
+        self._model_logger = logger
 
     def change_classifier(self, new_classifier, classes=None):
         """Replaces the classifier layer
@@ -377,9 +389,14 @@ class SpectrogramModule(BaseModule):
             self._init_torch_metrics()
             self.loss_fn = CrossEntropyLoss_hot() if st else BCEWithLogitsLoss_hot()
 
-    def _generate_wandb_config(self):
-        # create a dictionary of parameters to save for this run
-        wandb_config = dict(
+    def _generate_training_cfg_dict(self):
+        """Return model and training settings for a logger to record.
+
+        Returns:
+            A dictionary of architecture, preprocessing, device, class, and
+            optimizer settings.
+        """
+        config = dict(
             architecture=io.build_name(self.network),
             sample_duration=self.preprocessor.sample_duration,
             cuda_device_count=torch.cuda.device_count(),
@@ -389,25 +406,25 @@ class SpectrogramModule(BaseModule):
             opensoundscape_version=self.opensoundscape_version,
         )
         if "weight_decay" in self.optimizer_params:
-            wandb_config["l2_regularization"] = self.optimizer_params["weight_decay"]
+            config["l2_regularization"] = self.optimizer_params["weight_decay"]
         else:
-            wandb_config["l2_regularization"] = "n/a"
+            config["l2_regularization"] = "n/a"
 
         if "lr" in self.optimizer_params:
-            wandb_config["learning_rate"] = self.optimizer_params["lr"]
+            config["learning_rate"] = self.optimizer_params["lr"]
         else:
-            wandb_config["learning_rate"] = "n/a"
+            config["learning_rate"] = "n/a"
 
         try:
-            wandb_config["sample_shape"] = [
+            config["sample_shape"] = [
                 self.preprocessor.height,
                 self.preprocessor.width,
                 self.preprocessor.channels,
             ]
-        except:
-            wandb_config["sample_shape"] = "n/a"
+        except AttributeError:
+            config["sample_shape"] = "n/a"
 
-        return wandb_config
+        return config
 
     def _init_torch_metrics(self):
         if self.single_target:
@@ -535,6 +552,15 @@ class SpectrogramClassifier(SpectrogramModule):
     """defines pure pytorch train, predict, and eval methods for a spectrogram classifier"""
 
     name = "SpectrogramClassifier"
+
+    @property
+    def logger(self):
+        """Logger alias retained for the pure-PyTorch model API."""
+        return self.model_logger
+
+    @logger.setter
+    def logger(self, logger):
+        self.model_logger = logger
 
     def __init__(
         self,
@@ -716,11 +742,15 @@ class SpectrogramClassifier(SpectrogramModule):
                 logfile.write(txt + "\n")
         if self.verbose >= level:
             print(txt)
+        if self.model_logger is not None and (
+            self.logging_level >= level or self.verbose >= level
+        ):
+            self.model_logger.log(txt)
 
     def _log_metrics(self, metrics, step=None, **kwargs):
-        logger = getattr(self, "logger", None)
+        logger = self.model_logger
         if logger is not None:
-            logger.log(metrics, step=step, **kwargs)
+            logger.log_metrics(metrics, step=step, **kwargs)
 
     @logger_lifecycle("predict")
     def predict(
@@ -1081,38 +1111,6 @@ class SpectrogramClassifier(SpectrogramModule):
         dl = self.predict_dataloader(validation_df, **kwargs)
         val_labels = dl.dataset.dataset.label_df.values
         return self.eval(val_labels, validation_scores.values)
-
-    def _generate_wandb_config(self):
-        # create a dictionary of parameters to save for this run
-        wandb_config = dict(
-            architecture=io.build_name(self.network),
-            sample_duration=self.preprocessor.sample_duration,
-            cuda_device_count=torch.cuda.device_count(),
-            mps_available=torch.backends.mps.is_available(),
-            classes=self.classes,
-            single_target=self.single_target,
-            opensoundscape_version=self.opensoundscape_version,
-        )
-        if "weight_decay" in self.optimizer_params:
-            wandb_config["l2_regularization"] = self.optimizer_params["weight_decay"]
-        else:
-            wandb_config["l2_regularization"] = "n/a"
-
-        if "lr" in self.optimizer_params:
-            wandb_config["learning_rate"] = self.optimizer_params["lr"]
-        else:
-            wandb_config["learning_rate"] = "n/a"
-
-        try:
-            wandb_config["sample_shape"] = [
-                self.preprocessor.height,
-                self.preprocessor.width,
-                self.preprocessor.channels,
-            ]
-        except:
-            wandb_config["sample_shape"] = "n/a"
-
-        return wandb_config
 
     @logger_lifecycle("train")
     def train(
@@ -1489,81 +1487,32 @@ class SpectrogramClassifier(SpectrogramModule):
         """
         os.makedirs(Path(path).parent, exist_ok=True)
 
-        runtime_state = {
-            name: self.__dict__.get(name)
-            for name in (
-                "logger",
-                "_active_logger",
-                "_logger_operation_depth",
-                "_logger_operation_stage",
+        # Detach runtime logger state before copying; hook removal then affects
+        # only the copy and cannot disturb the live model or its callback handles.
+        model_copy = copy.copy(self)
+        model_copy.model_logger = None
+        model_copy.__dict__.pop("_logger_operation_active", None)
+        model_copy = copy.deepcopy(model_copy)
+        if not save_hooks:
+            from collections import OrderedDict
+
+            hook_attributes = (
+                "_forward_hooks",
+                "_forward_pre_hooks",
+                "_backward_hooks",
+                "_backward_pre_hooks",
+                "_forward_hooks_with_kwargs",
+                "_forward_pre_hooks_with_kwargs",
+                "_forward_hooks_always_called",
             )
-        }
-        runtime_attributes = {
-            name
-            for name in (
-                "logger",
-                "_active_logger",
-                "_logger_operation_depth",
-                "_logger_operation_stage",
-            )
-            if name in self.__dict__
-        }
-        self.logger = None
-        if hasattr(self, "_active_logger"):
-            self._active_logger = None
-        try:
-            if not save_hooks:
-                from collections import OrderedDict
-
-                hook_attributes = (
-                    "_forward_hooks",
-                    "_forward_pre_hooks",
-                    "_backward_hooks",
-                    "_backward_pre_hooks",
-                    "_forward_hooks_with_kwargs",
-                    "_forward_pre_hooks_with_kwargs",
-                    "_forward_hooks_always_called",
-                )
-                hook_mappings = []
-                try:
-                    for module in self.network.modules():
-                        for attribute in hook_attributes:
-                            hooks = getattr(module, attribute, None)
-                            if isinstance(hooks, dict):
-                                hook_mappings.append((module, attribute, hooks))
-                                setattr(module, attribute, OrderedDict())
-                        for parameter in module.parameters(recurse=False):
-                            hooks = getattr(parameter, "_backward_hooks", None)
-                            if isinstance(hooks, dict):
-                                hook_mappings.append(
-                                    (parameter, "_backward_hooks", hooks)
-                                )
-                                parameter._backward_hooks = OrderedDict()
-
-                    # Hooks may close over runtime state that cannot be deep-copied.
-                    # Detach them first, then restore the original registries even
-                    # if detaching or deepcopy fails.
-                    model_copy = copy.deepcopy(self)
-                finally:
-                    for owner, attribute, hooks in hook_mappings:
-                        setattr(owner, attribute, hooks)
-
-                for module in model_copy.network.modules():
-                    for attribute in hook_attributes:
-                        hooks = getattr(module, attribute, None)
-                        if isinstance(hooks, dict):
-                            setattr(module, attribute, OrderedDict())
-                    for parameter in module.parameters(recurse=False):
-                        if isinstance(parameter._backward_hooks, dict):
-                            parameter._backward_hooks = OrderedDict()
-            else:
-                model_copy = copy.deepcopy(self)
-        finally:
-            for name in runtime_attributes:
-                self.__dict__[name] = runtime_state[name]
-        model_copy.logger = None
-        for name in runtime_attributes - {"logger"}:
-            model_copy.__dict__.pop(name, None)
+            for module in model_copy.network.modules():
+                for attribute in hook_attributes:
+                    hooks = getattr(module, attribute, None)
+                    if isinstance(hooks, dict):
+                        setattr(module, attribute, OrderedDict())
+                for parameter in module.parameters(recurse=False):
+                    if isinstance(parameter._backward_hooks, dict):
+                        parameter._backward_hooks = OrderedDict()
 
         if pickle:
             # save a pickled model object; may not work across environments / opso versions

@@ -1,9 +1,9 @@
-import pytest
 import pandas as pd
-from opensoundscape.preprocess.preprocessors import SpectrogramPreprocessor
-from opensoundscape.ml.datasets import AudioFileDataset
+import pytest
 
-from opensoundscape.logging import wandb_table
+from opensoundscape.logging import WandBLogger, wandb_table
+from opensoundscape.ml.datasets import AudioFileDataset
+from opensoundscape.preprocess.preprocessors import SpectrogramPreprocessor
 
 
 @pytest.fixture()
@@ -34,3 +34,23 @@ def test_wandb_table_no_labels(dataset_df, pre):
     """smoke test: does it make a wandb table?"""
     dataset = AudioFileDataset(dataset_df, pre)
     wandb_table(dataset, n=2, raise_exceptions=True, drop_labels=False)
+
+
+def test_wandb_logger_separates_messages_and_metrics():
+    class Run:
+        def __init__(self):
+            self.records = []
+
+        def log(self, values, **kwargs):
+            self.records.append((values, kwargs))
+
+    run = Run()
+    logger = WandBLogger(run)
+
+    logger.log("loss plateaued", step=7, action="reduce_lr")
+    logger.log_metrics({"f1": 0.9}, step=7)
+
+    assert run.records == [
+        ({"message": "loss plateaued", "action": "reduce_lr"}, {"step": 7}),
+        ({"f1": 0.9}, {"step": 7}),
+    ]

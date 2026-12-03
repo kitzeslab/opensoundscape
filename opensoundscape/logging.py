@@ -1,44 +1,100 @@
 """Logging interfaces and helpers for exporting content."""
 
 import json
+import warnings
 from abc import ABC, abstractmethod
 from datetime import datetime
 from functools import wraps
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
-import warnings
 
 import pandas as pd
+
 from opensoundscape.audio import Audio
 from opensoundscape.spectrogram import Spectrogram
 
 
 class BaseLogger(ABC):
-    """Base class for logging metrics from OpenSoundscape models."""
+    """Base interface for logging OpenSoundscape model operations."""
 
     def setup(self, model=None, stage=None, **kwargs) -> None:
-        """Prepare the logger for a model operation."""
+        """Prepare to log one outermost model operation.
+
+        Args:
+            model: model that will be trained or used for inference.
+            stage: operation name, such as ``"train"`` or ``"predict"``.
+            **kwargs: logger-specific setup options.
+        """
 
     @abstractmethod
-    def log(self, metrics: dict[str, Any], step: int | None = None, **kwargs) -> None:
-        """Log a mapping of metric names to values."""
+    def log(self, message: str, step: int | None = None, **kwargs: Any) -> None:
+        """Log a text message or event.
+
+        Args:
+            message: status, note, or other human-readable event message.
+            step: optional model step associated with the message.
+            **kwargs: additional structured fields associated with the event.
+        """
+
+    @abstractmethod
+    def log_metrics(
+        self, metrics: dict[str, Any], step: int | None = None, **kwargs: Any
+    ) -> None:
+        """Log a mapping of metric names to values.
+
+        Args:
+            metrics: metric names and their scalar or structured values.
+            step: optional model step associated with the metrics.
+            **kwargs: additional logger-specific logging options.
+        """
 
     def update_config(self, values: dict[str, Any]) -> None:
-        """Update run configuration when the logger supports it."""
+        """Update run configuration when supported by the logger.
+
+        Args:
+            values: configuration names and values to record.
+        """
 
     def log_samples(self, name: str, dataset, **kwargs) -> None:
-        """Log a sample table when the logger supports tables."""
+        """Log a sample table when supported by the logger.
+
+        Args:
+            name: key under which the sample table is recorded.
+            dataset: dataset from which the table is generated.
+            **kwargs: options passed to the logger's table implementation.
+        """
 
     def log_predictions(self, scores, model) -> None:
-        """Log prediction tables when the logger supports them."""
+        """Log prediction summaries when supported by the logger.
+
+        Args:
+            scores: prediction scores indexed by sample and class.
+            model: model that generated the predictions.
+        """
 
     def finish(self, model=None, stage=None, **kwargs) -> None:
-        """Finish a model operation."""
+        """Release resources after a model operation.
+
+        Args:
+            model: model that completed the operation.
+            stage: operation name passed to :meth:`setup`.
+            **kwargs: logger-specific finish options.
+        """
 
 
 def _module_hook_mappings(model):
-    """Snapshot hook IDs so logger cleanup can leave user hooks untouched."""
+    """Capture module and parameter hooks currently attached to a model.
+
+    The snapshot lets :class:`WandBLogger` remove hooks added by ``watch``
+    without disturbing hooks that were already present.
+
+    Args:
+        model: model whose network hooks should be captured.
+
+    Returns:
+        Tuples of hook owner, hook mapping name, and existing hook IDs.
+    """
     if model is None or not hasattr(model, "network"):
         return []
 
@@ -70,7 +126,16 @@ def _module_hook_mappings(model):
 
 
 def _new_hook_mappings(model, previous_mappings):
-    """Find hooks added since a snapshot, including hooks on parameters."""
+    """Find module and parameter hooks added since a previous snapshot.
+
+    Args:
+        model: model whose network hooks should be inspected.
+        previous_mappings: hook snapshot returned by
+            :func:`_module_hook_mappings` before the operation.
+
+    Returns:
+        Tuples of hook owner, hook mapping name, and newly added hook IDs.
+    """
     previous = {
         (id(owner), attribute): hook_ids
         for owner, attribute, hook_ids in previous_mappings
@@ -87,16 +152,66 @@ def _new_hook_mappings(model, previous_mappings):
 
 
 class FileLogger(BaseLogger):
-    """Append timestamped metric records to a text file."""
+    """Append timestamped messages, metrics, and training config to a file."""
 
-    def __init__(self, log_file):
+    def __init__(self, log_file: str | Path):
+        """Create a file logger.
+
+        Args:
+            log_file: file to which timestamped records are appended.
+        """
         self.log_file = Path(log_file)
 
-    def log(self, metrics, step=None, **kwargs):
+    def setup(self, model=None, stage=None, **kwargs):
+        """Write model training configuration when a training operation starts.
+
+        Args:
+            model: model being trained or evaluated.
+            stage: operation name, such as ``"train"`` or ``"predict"``.
+            **kwargs: ignored file logger setup options.
+        """
+        if model is None or stage != "train":
+            return
+        config_fn = getattr(model, "_generate_training_cfg_dict", None)
+        if callable(config_fn):
+            self.log("Training configuration", stage=stage, config=config_fn())
+
+    def log(self, message: str, step: int | None = None, **kwargs: Any) -> None:
+        """Append a timestamped text or event record.
+
+        Args:
+            message: human-readable status or event message.
+            step: optional model step associated with the message.
+            **kwargs: structured fields included with the message.
+        """
+        record = dict(kwargs)
+        record["message"] = message
+        if step is not None:
+            record["step"] = step
+        self._write_record(record)
+
+    def log_metrics(
+        self, metrics: dict[str, Any], step: int | None = None, **kwargs: Any
+    ) -> None:
+        """Append a timestamped metric record.
+
+        Args:
+            metrics: metric names and values to append.
+            step: optional model step associated with the metrics.
+            **kwargs: additional structured fields included in the record.
+        """
         record = dict(metrics)
         if step is not None:
             record.setdefault("step", step)
         record.update(kwargs)
+        self._write_record(record)
+
+    def _write_record(self, record: dict[str, Any]) -> None:
+        """Append one record with the established local timestamp format.
+
+        Args:
+            record: JSON-serializable fields to append.
+        """
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         with self.log_file.open("a", encoding="utf-8") as file:
@@ -104,7 +219,7 @@ class FileLogger(BaseLogger):
 
 
 class WandBLogger(BaseLogger):
-    """Log OpenSoundscape metrics, sample tables, and model hooks to W&B."""
+    """Log messages, metrics, sample tables, and watched hooks to W&B."""
 
     def __init__(
         self,
@@ -117,6 +232,19 @@ class WandBLogger(BaseLogger):
         n_top_samples=3,
         gradcam=True,
     ):
+        """Create a logger around an existing W&B run.
+
+        Args:
+            run: active Weights & Biases run with ``log`` and optional ``watch``.
+            watch_freq: number of steps between gradient/parameter logs, or None
+                to disable ``watch``.
+            log_graph: whether W&B should log the model graph.
+            n_preview_samples: maximum number of examples in logged sample tables.
+            top_samples_classes: classes to include in prediction tables; defaults
+                to the first five model classes.
+            n_top_samples: number of highest-scoring examples per class.
+            gradcam: whether to include GradCAM images when the dependency exists.
+        """
         if not callable(getattr(run, "log", None)):
             raise TypeError("run must provide a callable .log() method")
         self.run = run
@@ -130,8 +258,15 @@ class WandBLogger(BaseLogger):
         self._watch_requested = False
 
     def setup(self, model=None, stage=None, **kwargs):
-        if model is not None and hasattr(model, "_generate_wandb_config"):
-            self.update_config(model._generate_wandb_config())
+        """Record model configuration and install training watch hooks.
+
+        Args:
+            model: model whose configuration and network are logged.
+            stage: operation name; hooks are installed for ``"train"`` only.
+            **kwargs: ignored W&B setup options.
+        """
+        if model is not None and hasattr(model, "_generate_training_cfg_dict"):
+            self.update_config(model._generate_training_cfg_dict())
         if stage != "train" or self.watch_freq is None:
             return
 
@@ -152,15 +287,48 @@ class WandBLogger(BaseLogger):
             self._hook_mappings = _new_hook_mappings(model, previous_mappings)
 
     def update_config(self, values):
+        """Update the active run's configuration when it supports updates.
+
+        Args:
+            values: configuration names and values to record.
+        """
         config = getattr(self.run, "config", None)
         if config is not None and callable(getattr(config, "update", None)):
             config.update(values)
 
-    def log(self, metrics, step=None, **kwargs):
+    def log(self, message: str, step: int | None = None, **kwargs: Any) -> None:
+        """Log a text event to the active W&B run.
+
+        Args:
+            message: human-readable status or event message.
+            step: optional model step associated with the message.
+            **kwargs: additional fields included with the event.
+        """
+        values = dict(kwargs)
+        values["message"] = message
+        self.run.log(values, step=step)
+
+    def log_metrics(
+        self, metrics: dict[str, Any], step: int | None = None, **kwargs: Any
+    ) -> None:
+        """Log metrics to the active W&B run.
+
+        Args:
+            metrics: metric names and values to send to W&B.
+            step: optional model step associated with the metrics.
+            **kwargs: additional W&B logging options.
+        """
         self.run.log(metrics, step=step, **kwargs)
 
     def log_samples(self, name, dataset, **kwargs):
-        self.log(
+        """Log a sample table to W&B.
+
+        Args:
+            name: key under which the table is recorded.
+            dataset: dataset sampled to build the table.
+            **kwargs: options passed to :func:`wandb_table`.
+        """
+        self.log_metrics(
             {
                 name: wandb_table(
                     dataset,
@@ -171,6 +339,12 @@ class WandBLogger(BaseLogger):
         )
 
     def log_predictions(self, scores, model):
+        """Log top-scoring samples for configured classes.
+
+        Args:
+            scores: prediction scores indexed by sample and class.
+            model: model that generated the predictions.
+        """
         from opensoundscape.ml.datasets import AudioFileDataset
 
         classes = self.top_samples_classes
@@ -184,7 +358,7 @@ class WandBLogger(BaseLogger):
                 bypass_augmentations=True,
             )
             self.log_samples(
-                f"Top_scoring_{class_name.replace(' ', '_')}",
+                f"Top_scoring_{str(class_name).replace(' ', '_')}",
                 dataset,
                 classes_to_extract=[class_name],
                 drop_labels=True,
@@ -192,6 +366,11 @@ class WandBLogger(BaseLogger):
             )
 
     def _remove_watch_hooks(self, model):
+        """Remove only hooks added by this logger's W&B watch call.
+
+        Args:
+            model: model whose network was watched.
+        """
         try:
             unwatch = getattr(self.run, "unwatch", None)
             if callable(unwatch):
@@ -206,45 +385,60 @@ class WandBLogger(BaseLogger):
             self._watch_requested = False
 
     def finish(self, model=None, stage=None, **kwargs):
+        """Remove watch hooks at the end of a training operation.
+
+        Args:
+            model: model whose network was watched.
+            stage: operation name passed to :meth:`setup`.
+            **kwargs: ignored W&B finish options.
+        """
         if not self._watch_requested:
             return
         self._remove_watch_hooks(model)
 
 
-def logger_lifecycle(stage):
-    """Run setup and cleanup once around possibly nested model operations."""
+def logger_lifecycle(stage: str):
+    """Wrap an operation with one logger setup/finish pair.
+
+    Only the outermost decorated call owns the logger lifecycle. Nested calls
+    (for example, validation calling ``predict`` during ``train``) run inside
+    that lifecycle and retain its stage. An active flag prevents re-entry from
+    starting another setup/finish pair and is cleared even when setup, the
+    operation, or finish raises.
+
+    Args:
+        stage: operation name passed to the logger, such as ``"train"`` or
+            ``"predict"``. A nested operation retains the outer stage.
+    """
 
     def decorate(method):
         @wraps(method)
         def wrapped(self, *args, **kwargs):
-            logger = getattr(self, "logger", None)
+            if getattr(self, "_logger_operation_active", False):
+                return method(self, *args, **kwargs)
+
+            logger = getattr(self, "model_logger", None)
             if logger is None:
                 return method(self, *args, **kwargs)
             if not isinstance(logger, BaseLogger):
-                raise TypeError("model.logger must be an instance of BaseLogger")
+                raise TypeError("model.model_logger must be an instance of BaseLogger")
 
-            depth = getattr(self, "_logger_operation_depth", 0)
-            if depth == 0:
-                self._active_logger = logger
-                self._logger_operation_stage = stage
-                try:
-                    logger.setup(model=self, stage=stage)
-                except Exception:
-                    del self._active_logger
-                    del self._logger_operation_stage
-                    raise
-            self._logger_operation_depth = depth + 1
+            # Mark setup active first so a logger that re-enters a decorated
+            # model method cannot recursively start another setup cycle.
+            self._logger_operation_active = True
+            try:
+                logger.setup(model=self, stage=stage)
+            except Exception:
+                del self._logger_operation_active
+                raise
+
             try:
                 return method(self, *args, **kwargs)
             finally:
-                depth = self._logger_operation_depth - 1
-                self._logger_operation_depth = depth
-                if depth == 0:
-                    active_logger = self._active_logger
-                    active_stage = self._logger_operation_stage
-                    del self._active_logger
-                    del self._logger_operation_stage
-                    active_logger.finish(model=self, stage=active_stage)
+                try:
+                    logger.finish(model=self, stage=stage)
+                finally:
+                    del self._logger_operation_active
 
         return wrapped
 
@@ -260,21 +454,20 @@ def wandb_table(
     drop_labels=False,
     gradcam_model=None,
 ):
-    """Generate a wandb Table visualizing n random samples from a sample_df
+    """Create a W&B table with audio, spectrograms, labels, and optional GradCAMs.
 
     Args:
-        dataset: object to generate samples, eg AudioFileDataset or AudioSplittingDataset
-        n: number of samples to generate (randomly selected from df)
-            - if None, does not subsample or change order
-        bypass_augmentations: if True, augmentations in Preprocessor are skipped
-        classes_to_extract: tuple of classes - will create columns containing the scores/labels
-        random_state: default None; if integer provided, used for reproducible random sample
-        drop_labels: if True, does not include 'label' column in Table
-        gradcam_model: if not None, will generate GradCAMs for each sample using gradcam_model.get_cams()
-            - requires optional dependency `pip install grad-cam`
+        dataset: dataset that yields audio samples, such as AudioFileDataset.
+        n: maximum number of randomly selected samples; None keeps all samples.
+        classes_to_extract: classes whose labels or scores are included as columns.
+        random_state: optional seed for reproducible subsampling.
+        raise_exceptions: if True, propagate sample preprocessing errors.
+        drop_labels: if True, omit the labels column.
+        gradcam_model: optional model used to generate GradCAM images. Requires
+            the optional ``grad-cam`` package.
 
-    Returns: a W&B Table of preprocessed samples with labels and playable audio
-
+    Returns:
+        A W&B Table containing the selected sample data.
     """
     import wandb
 

@@ -1,6 +1,5 @@
 import warnings
 from pathlib import Path
-import warnings
 import pandas as pd
 
 import torch
@@ -10,7 +9,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from opensoundscape.ml.dataloaders import collate_audio_samples
 from opensoundscape.ml.utils import apply_activation_layer, check_labels
 from opensoundscape.ml.datasets import AudioFileDataset
-from opensoundscape.logging import wandb_table
+from opensoundscape.logging import WandBLogger, logger_lifecycle
 from opensoundscape.ml.cnn import SpectrogramModule
 
 
@@ -24,10 +23,10 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
 
     @classmethod
     def from_model(cls, model: SpectrogramModule):
-        """create a LightningSpectrogramModule from a SpectrogramModule (e.g., CNN object)
+        """Create a Lightning module from a PyTorch SpectrogramModule.
 
         Args:
-            model: a SpectrogramModule object
+            model: source model whose network, preprocessing, and logger are copied.
         """
         lightning_model = cls(
             architecture=model.network,
@@ -36,6 +35,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             sample_rate=model.sample_rate,
         )
         lightning_model.preprocessor = model.preprocessor
+        lightning_model.model_logger = model.model_logger
         return lightning_model
 
     def train(self, *args, **kwargs):
@@ -84,7 +84,9 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         os.makedirs(Path(path).parent, exist_ok=True)
 
         # save a pickled model object; will not work across opso versions
-        model_copy = copy.deepcopy(self)
+        model_copy = copy.copy(self)
+        model_copy.model_logger = None
+        model_copy = copy.deepcopy(model_copy)
 
         # save the preprocessor as a dictionary so we can reload/recreate it
         model_copy.hparams.preprocessor_dict = model_copy.preprocessor.to_dict()
@@ -125,6 +127,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         """
         self.network.load_state_dict(torch.load(path), strict=strict)
 
+    @logger_lifecycle("train")
     def fit_with_trainer(
         self,
         train_df,
@@ -135,11 +138,10 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         save_path=".",  # TODO: TypeError: unsupported format string passed to NoneType.__format__ if None is passed
         invalid_samples_log="./invalid_training_samples.log",
         raise_errors=False,
-        wandb_session=None,
         checkpoint_path=None,
         **kwargs,
     ):
-        """train the model on samples from train_dataset
+        """Train with a Lightning Trainer.
 
         If customized loss functions, networks, optimizers, or schedulers
         are desired, modify the respective attributes before calling .train().
@@ -177,20 +179,8 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
-            wandb_session: a wandb session to log to
-                (Note: can also pass `logger` kwarg with any Lightning logger object)
-                - pass the value returned by wandb.init() to progress log to a
-                Weights and Biases run
-                - if None, does not log to wandb
-                For example:
-                ```
-                import wandb
-                wandb.login(key=api_key) #find your api_key at https://wandb.ai/settings
-                session = wandb.init(enitity='mygroup',project='project1',name='first_run')
-                ...
-                model.fit_with_trainer(...,wandb_session=session)
-                session.finish()
-                ```
+            epochs: maximum number of training epochs.
+            checkpoint_path: optional checkpoint from which to resume training.
             **kwargs: any arguments to pytorch_lightning.Trainer(), such as
                 accelerator, precision, logger, accumulate_grad_batches, etc.
                 Note: the `max_epochs` kwarg is overridden by the `epochs` argument
@@ -199,12 +189,10 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             a trained pytorch_lightning.Trainer object
 
         Effects:
-            If wandb_session is provided, logs progress and samples to Weights
-            and Biases. A random set of training and validation samples
-            are preprocessed and logged to a table. Training progress, loss,
-            and metrics are also logged.
-            Use self.wandb_logging dictionary to change the number of samples
-            logged.
+            If ``model_logger`` is set, its setup/finish hooks run around training,
+            the training configuration is recorded, and supported loggers receive
+            training and validation sample tables. Lightning's own ``logger``
+            remains independently configurable through ``kwargs``.
         """
         kwargs["max_epochs"] = epochs
         kwargs["default_root_dir"] = save_path
@@ -221,67 +209,42 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
                 "evaluated using the performance on the training set."
             )
 
-        # Initialize Weights and Biases (wandb) logging
-        # TODO: can we just use built-in lightning logging here instead?
-        if wandb_session is not None:
-            if not "logger" in kwargs:
-                # if a logger was passed, don't override it
-                # if not, use the wandb session as the logger
-                kwargs["logger"] = L.pytorch.loggers.WandbLogger()
-
-            # update the run config with information about the model
-            wandb_session.config.update(self._generate_wandb_config())
-
-            # update the run config with training parameters
-            wandb_session.config.update(
-                dict(
-                    epochs=epochs,
-                    batch_size=batch_size,
-                    num_workers=num_workers,
-                    optimizer_params=self.optimizer_params,
-                    lr_scheduler_params=self.lr_scheduler_params,
-                    model_save_path=Path(save_path).resolve(),
-                )
-            )
-
-            # use wandb.watch to log histograms of parameter and gradient values
-            # value of None for log_freq means do not use wandb.watch()
-            log_freq = self.wandb_logging["watch_freq"]
-            if log_freq is not None:
-                wandb_session.watch(
-                    self.network,
-                    log="all",
-                    log_freq=log_freq,
-                    log_graph=(self.wandb_logging["log_graph"]),
-                )
-
-            # log tables of preprocessed samples
-            wandb_session.log(
+        if self.model_logger is not None:
+            self.model_logger.update_config(
                 {
-                    "training_samples": wandb_table(
-                        AudioFileDataset(
-                            train_df,
-                            self.preprocessor,
-                            bypass_augmentations=False,
-                        ),
-                        self.wandb_logging["n_preview_samples"],
-                    ),
-                    "training_samples_no_aug": wandb_table(
-                        AudioFileDataset(
-                            train_df, self.preprocessor, bypass_augmentations=True
-                        ),
-                        self.wandb_logging["n_preview_samples"],
-                    ),
-                    "validation_samples": wandb_table(
-                        AudioFileDataset(
-                            validation_df,
-                            self.preprocessor,
-                            bypass_augmentations=True,
-                        ),
-                        self.wandb_logging["n_preview_samples"],
-                    ),
+                    "epochs": epochs,
+                    "batch_size": batch_size,
+                    "num_workers": num_workers,
+                    "optimizer_params": self.optimizer_params,
+                    "lr_scheduler_params": self.lr_scheduler_params,
+                    "model_save_path": Path(save_path).resolve(),
                 }
             )
+            self.model_logger.log_samples(
+                "training_samples",
+                AudioFileDataset(
+                    train_df, self.preprocessor, bypass_augmentations=False
+                ),
+            )
+            self.model_logger.log_samples(
+                "training_samples_no_aug",
+                AudioFileDataset(
+                    train_df, self.preprocessor, bypass_augmentations=True
+                ),
+            )
+            if validation_df is not None:
+                self.model_logger.log_samples(
+                    "validation_samples",
+                    AudioFileDataset(
+                        validation_df,
+                        self.preprocessor,
+                        bypass_augmentations=True,
+                    ),
+                )
+            if isinstance(self.model_logger, WandBLogger) and "logger" not in kwargs:
+                kwargs["logger"] = L.pytorch.loggers.WandbLogger(
+                    experiment=self.model_logger.run
+                )
 
         # Set Up DataLoaders
         train_dataloader = self.train_dataloader(
@@ -337,6 +300,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
 
         return trainer
 
+    @logger_lifecycle("predict")
     def predict_with_trainer(
         self,
         samples,
@@ -350,7 +314,6 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         bypass_augmentations=True,
         invalid_samples_log=None,
         raise_errors=False,
-        # wandb_session=None,
         return_invalid_samples=False,
         lightning_trainer_kwargs=None,
         dataloader_kwargs=None,
@@ -391,10 +354,6 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
-            wandb_session: a wandb session to log to
-                - pass the value returned by wandb.init() to progress log to a
-                Weights and Biases run
-                - if None, does not log to wandb
             return_invalid_samples: bool, if True, returns second argument, a set
                 containing file paths of samples that caused errors during preprocessing
                 [default: False]
@@ -409,13 +368,9 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             where invalid_samples is a set of file paths that failed to preprocess
 
         Effects:
-            (1) wandb logging
-            If wandb_session is provided, logs progress and samples to Weights
-            and Biases. A random set of samples is preprocessed and logged to
-            a table. Progress over all batches is logged. After prediction,
-            top scoring samples are logged.
-            Use self.wandb_logging dictionary to change the number of samples
-            logged or which classes have top-scoring samples logged.
+            If ``model_logger`` supports sample and prediction tables, it receives
+            the input samples and top-scoring predictions. Invalid samples are
+            written to ``invalid_samples_log`` when configured.
 
             (2) unsafe sample logging
             If unsafe_samples_log is not None, saves a list of all file paths that
@@ -455,30 +410,6 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
                 "The columns of input samples df differ from `model.classes`."
             )
 
-        # Could re-add logging samples to wandb table:
-        # if wandb_session is not None:
-        #     # update the run config with information about the model
-        #     wandb_session.config.update(self._generate_wandb_config())
-
-        #     # update the run config with prediction parameters
-        #     wandb_session.config.update(
-        #         dict(
-        #             batch_size=batch_size,
-        #             num_workers=num_workers,
-        #             activation_layer=activation_layer,
-        #         )
-        #     )
-
-        #     # Log a table of preprocessed samples to wandb
-        #     wandb_session.log(
-        #         {
-        #             "Peprocessed_samples": wandb_table(
-        #                 dataloader.dataset.dataset,
-        #                 self.wandb_logging["n_preview_samples"],
-        #             )
-        #         }
-        #     )
-
         ### Prediction/Inference ###
         # iterate dataloader and run inference (forward pass) to generate scores
         trainer = L.Trainer(**lightning_trainer_kwargs)
@@ -495,31 +426,11 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         # and log them to a file
         invalid_samples = dataloader.dataset.report(log=invalid_samples_log)
 
-        # log top-scoring samples per class to wandb table
-        # if wandb_session is not None:
-        #     classes_to_log = self.wandb_logging["top_samples_classes"]
-        #     if classes_to_log is None:  # pick the first few classes if none specified
-        #         classes_to_log = self.classes
-        #         if len(classes_to_log) > 5:  # don't accidentally log hundreds of tables
-        #             classes_to_log = classes_to_log[0:5]
-
-        #     for i, c in enumerate(classes_to_log):
-        #         top_samples = score_df.nlargest(
-        #             n=self.wandb_logging["n_top_samples"], columns=[c]
-        #         )
-        #         # note: the "labels" of these samples are actually prediction scores
-        #         dataset = AudioFileDataset(
-        #             samples=top_samples,
-        #             preprocessor=self.preprocessor,
-        #             bypass_augmentations=True,
-        #         )
-        #         table = wandb_table(
-        #             dataset=dataset,
-        #             classes_to_extract=[c],
-        #             drop_labels=True,
-        #             gradcam_model=self if self.wandb_logging["gradcam"] else None,
-        #         )
-        #         wandb_session.log({f"Top_scoring_{c.replace(' ','_')}": table})
+        if self.model_logger is not None:
+            self.model_logger.log_samples(
+                "prediction_samples", dataloader.dataset.dataset
+            )
+            self.model_logger.log_predictions(score_df, self)
 
         if return_invalid_samples:
             return score_df, invalid_samples

@@ -342,7 +342,6 @@ class SongSpace:
                 project=dataset_name,
                 file_to_datetime=file_to_datetime,
                 **kwargs,
-                # wandb_session=None,
                 # progress_bar=True,
                 # commit_frequency_batches=100,
                 # overflow_mode="warn",
