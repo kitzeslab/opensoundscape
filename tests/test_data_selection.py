@@ -167,9 +167,9 @@ def test_select_recording_start_times(monkeypatch, overnight):
         if overnight
         else (datetime.time(10), datetime.time(14))
     )
-    assert selection.select_files_in_time_range(iter(["a", "b", "a"]), *bounds, "UTC") == (
-        ["a", "a"] if overnight else ["b"]
-    )
+    assert selection.select_files_in_time_range(
+        iter(["a", "b", "a"]), *bounds, "UTC"
+    ) == (["a", "a"] if overnight else ["b"])
     assert selection.select_files_in_date_range(
         ["a", "b"],
         datetime.date(2024, 1, 1),
