@@ -160,7 +160,7 @@ def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
         # least_squares' default tolerances (1e-8) are too loose for residuals of ~1e-3 s,
         # which makes it stop early, far from the solution
         return (np.array(predicted_tdoas) - ordered_tdoas) * speed_of_sound
-    
+
     # initial guess: closed-form Gillette solution if it is well-determined
     # (needs at least dim+2 receivers); otherwise the receiver centroid
     n_receivers, dim = ordered_receivers.shape
@@ -396,14 +396,13 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
             "TDOAs are zero. Please check your arrival_times."
         )
 
-
     # reorder so the reference receiver (arrival time 0) comes first
     ref_idx = np.argmin(np.abs(arrival_times))
     receivers = np.roll(receiver_locations, -ref_idx, axis=0)
     tdoas = np.roll(arrival_times, -ref_idx, axis=0)
 
-    ref_location = receivers[0]       # x0
-    other_locations = receivers[1:]   # xm, m = 1..M
+    ref_location = receivers[0]  # x0
+    other_locations = receivers[1:]  # xm, m = 1..M
     # d_m0: how much farther each other receiver is from the source than the
     # reference receiver is (meters); positive when the sound arrives later
     range_diffs = tdoas[1:] * speed_of_sound
@@ -414,7 +413,7 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
     # The sign of the R column doesn't matter, since R is discarded.
     A = np.column_stack([ref_location - other_locations, range_diffs])
 
-    sq_norm_ref = np.sum(ref_location**2)                # |x0|^2
+    sq_norm_ref = np.sum(ref_location**2)  # |x0|^2
     sq_norm_others = np.sum(other_locations**2, axis=1)  # |xm|^2
     w = 0.5 * (range_diffs**2 + sq_norm_ref - sq_norm_others)
 
@@ -423,4 +422,3 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
     # solution[dim] is R, the distance from the reference receiver to the source
 
     return source_location
-

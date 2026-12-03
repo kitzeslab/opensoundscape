@@ -844,6 +844,7 @@ def test_resample_audiomoth_file_with_pps(audiomoth_gps_files):
     )
     assert len(resampled_audio.samples) == 48000 * 2
 
+
 C = 343.0
 MAX_ERR_M = 2.0  # ~60x the 3.4 cm range noise; worst observed 1.0 m (gillette 3D); wrong solutions are tens of m off
 ALGORITHMS = {
@@ -874,8 +875,11 @@ def _ring_array(rng, dim, n):
 
 def _tdoas(receivers, source, reference, rng, c=C):
     dist = np.linalg.norm(receivers - source, axis=1)
-    ref = {"nearest": np.argmin(dist), "farthest": np.argmax(dist),
-           "random": rng.integers(len(dist))}[reference]
+    ref = {
+        "nearest": np.argmin(dist),
+        "farthest": np.argmax(dist),
+        "random": rng.integers(len(dist)),
+    }[reference]
     return (dist - dist[ref]) / c  # reference receiver has TDOA exactly 0
 
 
@@ -913,7 +917,8 @@ def test_noisy_error_bounded_by_noise(algorithm, dim, reference):
         src = rng.uniform(-25, 25, dim)
         t = _tdoas(rec, src, reference, rng)
         ref = np.argmin(np.abs(t))
-        noise = rng.normal(0, 1e-4, len(t)); noise[ref] = 0
+        noise = rng.normal(0, 1e-4, len(t))
+        noise[ref] = 0
         est = ALGORITHMS[algorithm](rec, t + noise, C)
         assert np.linalg.norm(est - src) < MAX_ERR_M
 
