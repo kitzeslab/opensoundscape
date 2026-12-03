@@ -379,34 +379,31 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
     receiver_locations = np.array(receiver_locations).astype("float64")
     arrival_times = np.array(arrival_times).astype("float64")
 
-    # The number of dimensions in which to perform localization
-    dim = receiver_locations.shape[1]
 
-    # find which is the reference receiver and reorder, so reference receiver is first
-    ref_receiver = np.argmin(abs(arrival_times))
-    ordered_receivers = np.roll(receiver_locations, -ref_receiver, axis=0)
-    ordered_tdoas = np.roll(arrival_times, -ref_receiver, axis=0)
+    # reorder so the reference receiver (arrival time 0) comes first
+    ref_idx = np.argmin(np.abs(arrival_times))
+    receivers = np.roll(receiver_locations, -ref_idx, axis=0)
+    tdoas = np.roll(arrival_times, -ref_idx, axis=0)
 
-    # Gillette silverman solves Ax = w, where x is the solution vector, A is a matrix, and w is a vector
-    # Matrix A according to Gillette and Silverman (2008)
-    A = np.zeros((len(ordered_tdoas) - 1, dim + 1))
-    for column in range(dim + 1):
-        if column < dim:
-            A[:, column] = ordered_receivers[0, column] - ordered_receivers[1:, column]
-        elif column == dim:
-            A[:, column] = ordered_tdoas[1:] * speed_of_sound
+    ref_location = receivers[0]       # x0
+    other_locations = receivers[1:]   # xm, m = 1..M
+    # d_m0: how much farther each other receiver is from the source than the
+    # reference receiver is (meters); positive when the sound arrives later
+    range_diffs = tdoas[1:] * speed_of_sound
 
-    # Vector w according to Gillette and Silverman (2008)
-    # w = 1/2 (dm0^2 - xm^2 - ym^2 - zm^2 + x0^2 + y0^2 + z0^2)
-    X02 = np.sum(ordered_receivers[0] ** 2)  # x0^2 + y0^2 + z0^2
-    dmx = ordered_tdoas[1:] * speed_of_sound
-    XM2 = np.sum(ordered_receivers**2, axis=1)[1:]
+    # Solve A u = w for u = [x, y, (z,) R], where R is the (unused) source-to-reference
+    # distance. Each row m comes from:
+    #   (x0 - xm)·x - R*d_m0 = 1/2 (d_m0^2 - |xm|^2 + |x0|^2)
+    # The sign of the R column doesn't matter, since R is discarded.
+    A = np.column_stack([ref_location - other_locations, range_diffs])
 
-    vec_w = 0.5 * (dmx + X02 - XM2)
+    sq_norm_ref = np.sum(ref_location**2)                # |x0|^2
+    sq_norm_others = np.sum(other_locations**2, axis=1)  # |xm|^2
+    w = 0.5 * (range_diffs**2 + sq_norm_ref - sq_norm_others)
 
-    answer = np.linalg.lstsq(A, vec_w.T, rcond=None)
-    coords = answer[0][:dim]
-    # pseudorange = answer[0][dim]
-    # residuals = answer[1]
+    solution, *_ = np.linalg.lstsq(A, w, rcond=None)
+    source_location = solution[:dim]
+    # solution[dim] is R, the distance from the reference receiver to the source
 
-    return coords
+    return source_location
+

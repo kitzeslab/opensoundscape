@@ -842,3 +842,18 @@ def test_resample_audiomoth_file_with_pps(audiomoth_gps_files):
         Audio.from_file(audio_file), samples_timestamps, desired_sr=48000
     )
     assert len(resampled_audio.samples) == 48000 * 2
+
+#iterate each localization algorithm
+@pytest.mark.parametrize("localization_algorithm", [localization_algorithms.gillette_localize,localization_algorithms.least_squares_localize, localization_algorithms.soundfinder_localize])
+def test_localize_exact(localization_algorithm):
+   
+    c = 343.0
+    receivers = np.array([[0, 0], [100, 0], [0, 100], [100, 100], [50, -30]], float)
+    source = np.array([30.0, 60.0])
+
+    dist = np.linalg.norm(receivers - source, axis=1)
+    tdoas = (dist - dist[0]) / c  # exact, noise-free; receiver 0 is the reference
+
+    est = localization_algorithm(receivers, tdoas, c)
+    err = np.linalg.norm(est - source)
+    assert err < 1e-5
