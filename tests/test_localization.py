@@ -843,17 +843,75 @@ def test_resample_audiomoth_file_with_pps(audiomoth_gps_files):
     )
     assert len(resampled_audio.samples) == 48000 * 2
 
-#iterate each localization algorithm
-@pytest.mark.parametrize("localization_algorithm", [localization_algorithms.gillette_localize,localization_algorithms.least_squares_localize, localization_algorithms.soundfinder_localize])
-def test_localize_exact(localization_algorithm):
-   
-    c = 343.0
-    receivers = np.array([[0, 0], [100, 0], [0, 100], [100, 100], [50, -30]], float)
-    source = np.array([30.0, 60.0])
+C = 343.0
+MAX_ERR_M = 2.0  # ~60x the 3.4 cm range noise; worst observed 1.0 m (gillette 3D); wrong solutions are tens of m off
+ALGORITHMS = {
+    "gillette": localization_algorithms.gillette_localize,
+    "least_squares": localization_algorithms.least_squares_localize,
+    "soundfinder": localization_algorithms.soundfinder_localize,  # default args
+}
 
+
+def _random_array(rng, dim, n):
+    rec = rng.uniform(0, 100, (n, dim))
+    if dim == 3:
+        rec[:, 2] = rng.uniform(0, 50, n)  # not coplanar
+    return rec
+
+
+def _ring_array(rng, dim, n):
+    """well-conditioned array: receivers around a circle/sphere of radius 50 m"""
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False) + rng.uniform(0, 0.3)
+    if dim == 2:
+        rec = 50 * np.column_stack([np.cos(ang), np.sin(ang)])
+    else:
+        z = rng.uniform(-30, 30, n)
+        rho = np.sqrt(50**2 - z**2)
+        rec = np.column_stack([rho * np.cos(ang), rho * np.sin(ang), z])
+    return rec + rng.uniform(-3, 3, rec.shape)
+
+
+def _tdoas(receivers, source, reference, rng, c=C):
     dist = np.linalg.norm(receivers - source, axis=1)
-    tdoas = (dist - dist[0]) / c  # exact, noise-free; receiver 0 is the reference
+    ref = {"nearest": np.argmin(dist), "farthest": np.argmax(dist),
+           "random": rng.integers(len(dist))}[reference]
+    return (dist - dist[ref]) / c  # reference receiver has TDOA exactly 0
 
-    est = localization_algorithm(receivers, tdoas, c)
-    err = np.linalg.norm(est - source)
-    assert err < 1e-5
+
+@pytest.mark.parametrize("algorithm", list(ALGORITHMS))
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("source_location", ["inside", "outside"])
+@pytest.mark.parametrize("reference", ["nearest", "farthest", "random"])
+@pytest.mark.parametrize("offset", [0.0, 5e5])  # local vs UTM-scale coordinates
+def test_exact_recovery(algorithm, dim, source_location, reference, offset):
+    """noise-free TDOAs: every algorithm should recover the source exactly,
+    for any reference receiver, receiver order, geometry, and coordinate offset"""
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec = _random_array(rng, dim, dim + 4)
+        if source_location == "inside":
+            src = rng.uniform(10, 90, dim)
+        else:  # outside the array's bounding box, within 1-2 array widths
+            src = rng.uniform(10, 90, dim)
+            src[0] = 50 + rng.choice([-1, 1]) * rng.uniform(75, 150)
+        t = _tdoas(rec, src, reference, rng)
+        order = rng.permutation(len(rec))  # reference receiver not always first
+        est = ALGORITHMS[algorithm](rec[order] + offset, t[order], C)
+        assert np.linalg.norm(est - (src + offset)) < 1e-3
+
+
+@pytest.mark.parametrize("algorithm", list(ALGORITHMS))
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("reference", ["nearest", "farthest", "random"])
+def test_noisy_error_bounded_by_noise(algorithm, dim, reference):
+    """well-conditioned array, source inside, small timing noise (3.4 cm of range):
+    error should scale with the noise; no trial should land on a wrong solution"""
+    rng = np.random.default_rng(1)
+    for _ in range(50):
+        rec = _ring_array(rng, dim, dim + 5)
+        src = rng.uniform(-25, 25, dim)
+        t = _tdoas(rec, src, reference, rng)
+        ref = np.argmin(np.abs(t))
+        noise = rng.normal(0, 1e-4, len(t)); noise[ref] = 0
+        est = ALGORITHMS[algorithm](rec, t + noise, C)
+        assert np.linalg.norm(est - src) < MAX_ERR_M
