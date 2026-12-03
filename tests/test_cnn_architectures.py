@@ -77,14 +77,48 @@ def test_use_no_weights():
     assert isinstance(arch, torch.nn.Module)
 
 
-def test_load_default_weights():
+@pytest.fixture()
+def fake_weight_download(monkeypatch):
+    """replace torchvision's download of pretrained weights with a local state dict
+
+    returns the list of urls that were requested
+    """
+    import torchvision
+    import torchvision.models._api as tv_api
+
+    state_dict = torchvision.models.resnet18(weights=None).state_dict()
+    requested_urls = []
+
+    def fake_download(url, *args, **kwargs):
+        requested_urls.append(url)
+        return state_dict
+
+    monkeypatch.setattr(tv_api, "load_state_dict_from_url", fake_download)
+    return requested_urls
+
+
+def test_load_default_weights(fake_weight_download):
+    """weights='DEFAULT' loads the pretrained torchvision weights (download mocked)"""
     arch = cnn_architectures.resnet18(4, weights="DEFAULT")
     assert isinstance(arch, torch.nn.Module)
+    assert arch.fc.out_features == 4
+    assert len(fake_weight_download) == 1
 
 
-def test_load_specific_weights():
+def test_load_specific_weights(fake_weight_download):
+    """weights name is forwarded to torchvision (download mocked)"""
     arch = cnn_architectures.resnet18(4, weights="IMAGENET1K_V1")
     assert isinstance(arch, torch.nn.Module)
+    assert len(fake_weight_download) == 1
+    assert "resnet18" in fake_weight_download[0]
+
+
+@pytest.mark.network
+def test_load_default_weights_real_download():
+    """the one test that really downloads pretrained weights (cached by torch after first run)"""
+    arch = cnn_architectures.resnet18(4, weights="DEFAULT")
+    assert isinstance(arch, torch.nn.Module)
+    assert arch.fc.out_features == 4
 
 
 def test_efficientnet_noweights():

@@ -1,6 +1,6 @@
 for notebook in docs/tutorials/*.ipynb; do
   echo "::group::Running $notebook"
-  if poetry run jupyter nbconvert \
+  if uv run jupyter nbconvert \
       --to notebook \
       --execute \
       --ExecutePreprocessor.timeout=1800 \

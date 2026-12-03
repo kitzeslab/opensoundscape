@@ -22,7 +22,7 @@ Use the following steps to create a kernel that appears in any notebook you open
 
 * Now when you make a new notebook on JupyterLab, or change kernels on an existing notebook, you can choose to use the "OpenSoundscape" Python kernel
 
-Contributors: if you include Jupyter's `autoreload`, any changes you make to the source code installed via poetry will be reflected whenever you run the `%autoreload` line magic in a cell:
+Contributors: if you include Jupyter's `autoreload`, any changes you make to the source code installed via uv will be reflected whenever you run the `%autoreload` line magic in a cell:
 ```
 %load_ext autoreload
 %autoreload

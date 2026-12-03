@@ -2437,7 +2437,7 @@ class SpectrogramClassifier(SpectrogramModule):
 
             if cam is not None:
                 if classes is None:  # selects highest scoring class per sample
-                    batch_maps = pd.Series({None: cam(batch_tensors)})
+                    batch_maps = pd.Series({None: cam(batch_tensors, targets=None)})
                 else:  # one activation map per class
                     batch_maps = pd.Series(
                         {c: cam(batch_tensors, targets=target(c)) for c in classes}
@@ -3017,7 +3017,9 @@ def load_model(path, device=None, unpickle=True):
             pre_dict["pipeline"]["overlay"]["params"]["break_on_key"] = "overlay"
             pre_dict["pipeline"]["load_audio"]["params"].pop("sample_rate")
             pre_dict["init_kwargs"]["use_legacy_spectrogram"] = True
-            model = model_cls(**loaded_content, sample_rate=None)
+            # arch_weights=None: pretrained weights would be overwritten by state_dict
+            # below, so avoid loading (and possibly downloading) them
+            model = model_cls(**loaded_content, sample_rate=None, arch_weights=None)
             # formerly included conv1.bias but torchvision models create conv1.bias=None, which we now retain
             original_conv1_bias = state_dict.pop("conv1.bias", None)
             model.network.load_state_dict(state_dict)
@@ -3029,7 +3031,9 @@ def load_model(path, device=None, unpickle=True):
                 model.preprocessor.pipeline.to_tensor.set(invert=True)
 
         else:
-            model = model_cls(**loaded_content)
+            # arch_weights=None: avoid loading/downloading pretrained weights that
+            # are immediately overwritten by the saved state_dict
+            model = model_cls(**loaded_content, arch_weights=None)
             model.network.load_state_dict(state_dict)
 
     else:  # entire pickled object was saved and loaded
