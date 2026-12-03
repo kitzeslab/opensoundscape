@@ -180,6 +180,27 @@ def onemin_wav_df():
     return pd.DataFrame(index=["tests/audio/1min.wav"])
 
 
+def assert_state_dicts_equal(a, b):
+    """structurally compare (possibly nested) state dicts, e.g. optimizer/scheduler state
+
+    Much faster and stricter than comparing str() of the dicts: str(tensor)
+    pretty-prints (and elides the middle of) large tensors, and includes device.
+    """
+    if isinstance(a, torch.Tensor):
+        assert isinstance(b, torch.Tensor)
+        assert torch.equal(a.cpu(), b.cpu())
+    elif isinstance(a, dict):
+        assert isinstance(b, dict) and a.keys() == b.keys()
+        for k in a:
+            assert_state_dicts_equal(a[k], b[k])
+    elif isinstance(a, (list, tuple)):
+        assert len(a) == len(b)
+        for x, y in zip(a, b):
+            assert_state_dicts_equal(x, y)
+    else:
+        assert a == b
+
+
 def are_state_dicts_close(sd1, sd2):
     if sd1.keys() != sd2.keys():
         return False
@@ -205,9 +226,10 @@ def test_save_load(model_save_path):
         sample_duration=3,
         sample_rate=22050,
         arch_weights=None,
+        device="cpu",
     )
     m.save(model_save_path)
-    m2 = cnn.SpectrogramClassifier.load(model_save_path)
+    m2 = cnn.SpectrogramClassifier.load(model_save_path, device="cpu")
     assert m2.classes == classes
     assert type(m2) == cnn.SpectrogramClassifier
     assert m2.preprocessor.sample_duration == 3
@@ -296,8 +318,8 @@ def test_save_load_pickel(train_df, model_save_path, temp_model_dir):
     m2 = cnn.SpectrogramClassifier.load(model_save_path)
     assert m2.classes == classes
     assert type(m2) == cnn.SpectrogramClassifier
-    assert str(m.scheduler.state_dict()) == str(m2.scheduler.state_dict())
-    assert str(m.optimizer.state_dict()) == str(m2.optimizer.state_dict())
+    assert_state_dicts_equal(m.scheduler.state_dict(), m2.scheduler.state_dict())
+    assert_state_dicts_equal(m.optimizer.state_dict(), m2.optimizer.state_dict())
     assert m2.preprocessor.sample_duration == 3
 
 
@@ -332,7 +354,11 @@ def test_train_wandb(train_df, temp_model_dir):
         pytest.skip("Could not init wandb session")
 
     model = cnn.CNN(
-        architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=None
+        architecture="resnet18",
+        classes=[0, 1],
+        sample_duration=5.0,
+        sample_rate=None,
+        arch_weights=None,
     )
     model.logger = WandBLogger(session)
     model.train(
@@ -349,8 +375,7 @@ def test_train_wandb(train_df, temp_model_dir):
     # clean up wandb files
     import os
 
-    if os.path.exists("wandb"):
-        shutil.rmtree("wandb")
+    shutil.rmtree("wandb", ignore_errors=True)
 
 
 def test_base_logger_lifecycle_for_train_and_predict(train_df, temp_model_dir):
@@ -607,26 +632,6 @@ grad_cam_deps = pytest.mark.skipif(
 )
 
 
-def test_train_multi_target(train_df, temp_model_dir):
-    model = cnn.CNN(
-        architecture="resnet18",
-        classes=[0, 1],
-        sample_duration=5.0,
-        sample_rate=22050,
-        arch_weights=None,
-    )
-    model.train(
-        train_df,
-        train_df,
-        save_path=temp_model_dir,
-        steps=1,
-        batch_size=2,
-        save_interval=10,
-        num_workers=0,
-    )
-    # No need to manually remove directory - fixture handles cleanup
-
-
 def test_train_on_clip_df(train_df_clips, temp_model_dir):
     """
     test training a model when Audio files are long/unsplit
@@ -653,12 +658,11 @@ def test_train_on_clip_df(train_df_clips, temp_model_dir):
     # No need to manually remove directory - fixture handles cleanup
 
 
-def test_train_with_audio_root(train_df_relative, temp_model_dir):
-    """
-    test training a model when Audio files are long/unsplit
-    and a dataframe provides clip-level labels. Training
-    should internally load a relevant clip from the audio
-    file and get its labels from the dataframe
+def test_train_dataloader_with_audio_root(train_df_relative):
+    """training dataloader finds files relative to audio_root and gets clip-level labels
+
+    (input handling happens in the dataloader; the optimization step is covered by
+    test_train_on_clip_df)
     """
     model = cnn.CNN(
         architecture="resnet18",
@@ -667,17 +671,13 @@ def test_train_with_audio_root(train_df_relative, temp_model_dir):
         sample_rate=22050,
         arch_weights=None,
     )
-    model.train(
-        train_df_relative,
-        train_df_relative,
-        save_path=temp_model_dir,
-        steps=1,
-        batch_size=2,
-        save_interval=10,
-        num_workers=0,
-        audio_root="tests/audio",
+    loader = model.train_dataloader(
+        train_df_relative, batch_size=2, num_workers=0, audio_root="tests/audio"
     )
-    # No need to manually remove directory - fixture handles cleanup
+    batch = next(iter(loader))
+    assert len(batch) == 2
+    assert isinstance(batch[0], AudioSample)
+    assert len(batch[0].labels) == 2
 
 
 def test_classifier_custom_lr(train_df, temp_model_dir):
@@ -755,7 +755,7 @@ def test_reset_or_keep_optimizer_and_scheduler(train_df, temp_model_dir):
 
     # assert (model.optimizer.state_dict() == opt1.state_dict()).all()
     # check optimizer state dict equality
-    assert str(model.optimizer.state_dict()) == str(opt1.state_dict())
+    assert_state_dicts_equal(model.optimizer.state_dict(), opt1.state_dict())
     assert model.scheduler.state_dict()["last_epoch"] == 1
     assert model.scheduler.state_dict()["_step_count"] == 2
 
@@ -805,6 +805,7 @@ def test_train_amp_cpu(train_df, temp_model_dir):
     # No need to manually remove directory - fixture handles cleanup
 
 
+@pytest.mark.gpu
 def test_train_amp_cuda(train_df, temp_model_dir):
     model = cnn.CNN(
         architecture="resnet18",
@@ -832,6 +833,7 @@ def test_train_amp_cuda(train_df, temp_model_dir):
     # No need to manually remove directory - fixture handles cleanup
 
 
+@pytest.mark.gpu
 def test_train_amp_mps(train_df, temp_model_dir):
     model = cnn.CNN(
         architecture="resnet18",
@@ -999,56 +1001,109 @@ def test_predict_on_empty_list():
     assert list(scores.reset_index().columns) == expected
 
 
-def test_predict_all_arch_4ch(test_df):
-    for arch_name in cnn_architectures.ARCH_DICT.keys():
-        try:
-            arch = cnn_architectures.ARCH_DICT[arch_name](
-                num_classes=2, num_channels=4, weights=None
-            )
-            model = cnn.CNN(
-                architecture=arch,
-                classes=[0, 1],
-                sample_duration=5.0,
-                sample_rate=22050,
-                channels=4,
-            )
-            if arch_name in ("alexnet", "vgg11_bn"):
-                # don't use MPS bc of adaptive pooling implementation gap
-                # as of April 2026
-                if str(model.device) == "mps":
-                    # model.device = "cpu"
-                    continue  # skip test for MPS for these architectures because of adaptive pooling implementation gap as of April 2026
-            scores = model.predict(test_df.index.values)
-            assert len(scores) == 2
-        except Exception as e:
-            raise Exception(f"{arch_name} failed") from e
+ALL_ARCHS = cnn_architectures.list_architectures()
+# one architecture from each family; CAMs are run end-to-end on these, while
+# test_all_arch_cam_layer_resolves checks every registered architecture
+CAM_ARCH_FAMILIES = [
+    a
+    for a in (
+        "resnet18",
+        "alexnet",
+        "vgg11_bn",
+        "squeezenet1_0",
+        "densenet121",
+        "efficientnet_b0",
+    )
+    if a in ALL_ARCHS
+]
 
 
-def test_predict_all_arch_1ch(test_df):
-    for arch_name in cnn_architectures.ARCH_DICT.keys():
-        try:
-            arch = cnn_architectures.ARCH_DICT[arch_name](
-                num_classes=2, num_channels=1, weights=None
-            )
+def _build_model(arch_name, channels=1, classes=(0, 1)):
+    model = cnn.CNN(
+        architecture=arch_name,
+        classes=list(classes),
+        sample_duration=5.0,
+        sample_rate=22050,
+        channels=channels,
+        arch_weights=None,
+    )
+    if arch_name in ("alexnet", "vgg11_bn") and model.device.type == "mps":
+        # adaptive pooling implementation gap on MPS as of April 2026
+        model.device = "cpu"
+    return model
 
-            model = cnn.CNN(
-                architecture=arch,
-                classes=[0, 1],
-                sample_duration=5.0,
-                sample_rate=22050,
-                channels=1,
-            )
-            if arch_name in ("alexnet", "vgg11_bn"):
-                # don't use MPS bc of adaptive pooling implementation gap
-                # as of April 2026
-                if str(model.device) == "mps":
-                    # model.device = "cpu"
-                    continue  # skip test for MPS for these architectures because of adaptive pooling implementation gap as of April 2026
 
-            scores = model.predict(test_df.index.values)
-            assert len(scores) == 2
-        except Exception as e:
-            raise Exception(f"{arch_name} failed") from e
+@pytest.mark.parametrize("arch_name", ALL_ARCHS)
+def test_all_arch_predict_embed_and_modify(arch_name, test_df):
+    """every registered architecture can predict, embed, freeze, and swap its classifier
+
+    Replaces separate per-architecture sweeps (predict, embed, freeze_feature_extractor,
+    change_classes, change_classifier) so each architecture is built only once.
+    """
+    model = _build_model(arch_name)
+
+    # freeze_feature_extractor: only the classifier layer has requires_grad=True
+    model.freeze_feature_extractor()
+    clf_params = set(id(x) for x in model.classifier.parameters())
+    for p in model.network.parameters():
+        assert p.requires_grad == (id(p) in clf_params)
+
+    if arch_name != "squeezenet1_0":  # squeezenet has conv2d classifier: unsupported
+        # change_classes: updates the classes attribute and output layer
+        model.change_classes([0, 1, 2])
+        assert model.classes == [0, 1, 2]
+        assert model.classifier.out_features == 3
+
+        # change_classifier: Linear layer, then MLPClassifier
+        x = torch.randn(1, 1, 224, 224)
+        new_clf = torch.nn.Linear(model.classifier.in_features, 3)
+        model.change_classifier(new_clf, classes=[0, 1, 2])
+        assert model.classes == [0, 1, 2]
+        assert model.classifier.out_features == 3
+        assert model.network(x).shape == (1, 3)
+
+        model.change_classifier(
+            MLPClassifier(
+                input_size=model.classifier.in_features,
+                output_size=3,
+                hidden_layer_sizes=(),
+                classes=[0, 1, 2],
+            ),
+            classes=[0, 1, 2],
+        )
+        assert model.classes == [0, 1, 2]
+        assert model.classifier.out_features == 3
+        assert model.network(x).shape == (1, 3)
+
+    # predict (2 clips) and embed
+    scores = model.predict(test_df.index.values, progress_bar=False)
+    assert len(scores) == 2
+    embeddings = model.embed(samples=test_df, avgpool=True, progress_bar=False)
+    assert embeddings.shape[0] == 2
+    assert len(embeddings.shape) == 2
+    assert isinstance(embeddings, pd.DataFrame)
+
+
+@pytest.mark.parametrize("arch_name", ALL_ARCHS)
+def test_all_arch_predict_4ch(arch_name, test_df):
+    """every architecture can be modified to accept a 4-channel input"""
+    model = _build_model(arch_name, channels=4)
+    scores = model.predict(test_df.index.values, progress_bar=False)
+    assert len(scores) == 2
+
+
+@pytest.mark.parametrize("arch_name", ALL_ARCHS)
+def test_all_arch_cam_layer_resolves(arch_name):
+    """default CAM target layer exists in every architecture"""
+    model = _build_model(arch_name)
+    layer = model.network.get_submodule(model.network.cam_layer)
+    assert isinstance(layer, torch.nn.Module)
+
+
+@grad_cam_deps
+@pytest.mark.parametrize("arch_name", CAM_ARCH_FAMILIES)
+def test_generate_cam_architecture_families(arch_name, test_df):
+    _ = _build_model(arch_name).generate_cams(test_df.head(1), progress_bar=False)
 
 
 def test_predict_on_clip_df(test_df):
@@ -1131,7 +1186,33 @@ def test_predict_missing_file_is_invalid_sample(missing_file_df, test_df):
     assert np.all([isnan(score) for score in scores.iloc[2].values])
     assert len(invalid_samples) == 1
 
-    # repeat with num_workers > 0 (issue #1180)
+    # repeat for embedding
+    emb = model.embed(good_then_bad_df)
+    assert len(emb) == 3  # should have one row with nan values for the invalid sample
+    assert np.all([isnan(e) for e in emb.iloc[2].values])
+
+    # and for embedding without avg pool
+    emb = model.embed(good_then_bad_df, avgpool=False)
+    assert (~np.isnan(emb[0:1, ::])).all()
+    assert (np.isnan(emb[2, ::])).all()
+
+
+@pytest.mark.multiprocess
+def test_predict_missing_file_with_dataloader_workers(missing_file_df, test_df):
+    """repeat with num_workers > 0 (issue #1180)
+
+    the only test of a real multiprocess prediction DataLoader; predict() and
+    embed() share the same __call__/dataloader code, so one call suffices.
+    Slow on macOS/Windows (spawn start method) - deselect with `-m "not multiprocess"`
+    """
+    model = cnn.CNN(
+        architecture="resnet18",
+        classes=[0, 1],
+        sample_duration=5.0,
+        sample_rate=22050,
+        arch_weights=None,
+    )
+    good_then_bad_df = pd.concat([test_df.head(1), missing_file_df])
     scores, invalid_samples = model.predict(
         good_then_bad_df,
         return_invalid_samples=True,
@@ -1140,26 +1221,8 @@ def test_predict_missing_file_is_invalid_sample(missing_file_df, test_df):
     assert (
         len(scores) == 3
     )  # should have one row with nan values for the invalid sample
-    assert np.all([isnan(score) for score in scores.iloc[2].values])
+    assert np.all([score != score for score in scores.iloc[2].values])
     # assert len(invalid_samples) == 1 # doesn't work with multiprocessing mode
-
-    # repeat for embedding
-    emb = model.embed(
-        good_then_bad_df,
-        num_workers=1,
-    )
-    assert len(emb) == 3  # should have one row with nan values for the invalid sample
-    assert np.all([isnan(e) for e in emb.iloc[2].values])
-
-    # and for embedding without avg pool
-    # repeat for embedding
-    emb = model.embed(
-        good_then_bad_df,
-        num_workers=1,
-        avgpool=False,
-    )
-    assert (~np.isnan(emb[0:1, ::])).all()
-    assert (np.isnan(emb[2, ::])).all()
 
 
 def test_predict_wrong_input_error(test_df):
@@ -1331,12 +1394,12 @@ def test_save_and_load_model_custom_arch(model_save_path):
 
     @cnn_architectures.register_arch
     def my_alexnet_generator(
-        num_classes, num_channels, weights="DEFAULT", freeze_feature_extractor=False
+        num_classes, num_channels, weights=None, freeze_feature_extractor=False
     ):
         # for example, we ignore the freeze_feature_extractor argument in the generator
         return alexnet(num_classes, num_channels=num_channels, weights=weights)
 
-    arch = my_alexnet_generator(2, 1)
+    arch = my_alexnet_generator(2, 1, weights=None)
     arch.constructor_name = "my_alexnet_generator"
     assert arch.constructor_name in cnn_architectures.ARCH_DICT
     m = cnn.CNN(
@@ -1351,7 +1414,7 @@ def test_save_and_load_model_custom_arch(model_save_path):
 
 
 def test_init_positional_args():
-    cnn.CNN("resnet18", [0, 1], 0, 22050)
+    cnn.CNN("resnet18", [0, 1], 0, 22050, arch_weights=None)
 
 
 def test_save_load_and_train_model_resample_loss(
@@ -1464,8 +1527,8 @@ def test_save_and_load_weights(model_save_path):
     model1 = cnn.CNN(arch, classes=["a", "b"], sample_duration=5.0, sample_rate=22050)
     model1.load_weights(model_save_path)
     assert np.array_equal(
-        model.network.state_dict()["conv1.weight"].numpy(),
-        model1.network.state_dict()["conv1.weight"].numpy(),
+        model.network.to("cpu").state_dict()["conv1.weight"].numpy(),
+        model1.network.to("cpu").state_dict()["conv1.weight"].numpy(),
     )
 
 
@@ -1593,9 +1656,13 @@ def test_generate_cams_batch_size(test_df):
     _ = model.generate_cams(test_df, batch_size=2)
 
 
-@grad_cam_deps
-def test_generate_cams_num_workers(test_df):
-    """smoke test for num workers > 1"""
+def test_generate_cams_forwards_num_workers(test_df, monkeypatch):
+    """num_workers is passed through to the dataloader
+
+    The DataLoader itself is exercised with real worker processes in
+    test_predict_missing_file_with_dataloader_workers; here we only check forwarding
+    (and avoid spawning worker processes)
+    """
     model = cnn.CNN(
         "resnet18",
         classes=[0, 1],
@@ -1603,42 +1670,27 @@ def test_generate_cams_num_workers(test_df):
         sample_rate=22050,
         arch_weights=None,
     )
+    seen = {}
+    original = model.predict_dataloader
+
+    def spy(samples, **kwargs):
+        seen.update(kwargs)
+        return original(samples, **{**kwargs, "num_workers": 0})
+
+    monkeypatch.setattr(model, "predict_dataloader", spy)
     _ = model.generate_cams(test_df, num_workers=2)
-
-
-@grad_cam_deps
-def test_generate_cams_scorecam_devices(test_df):
-    """In pytorch_grad_cam <1.5.0 scorecam had device mismatch"""
-
-    model = cnn.CNN(
-        "resnet18",
-        classes=[0, 1],
-        sample_duration=5.0,
-        sample_rate=22050,
-        arch_weights=None,
-    )
-    import pytorch_grad_cam
-
-    _ = model.generate_cams(
-        test_df,
-        method=pytorch_grad_cam.ScoreCAM,
-    )
-
-    # very slow on cpu - but can uncomment to check
-    # model = cnn.CNN("resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050)
-    # model.device = "cpu"
-    # import pytorch_grad_cam
-
-    # _ = model.generate_cams(
-    #     test_df,
-    #     method=pytorch_grad_cam.ScoreCAM,
-    # )
+    assert seen["num_workers"] == 2
 
 
 @grad_cam_deps
 def test_generate_cams_methods(test_df):
-    """test each supported method both by passing class and string name"""
+    """test each supported method by string name, and a method passed as a class
 
+    Each method runs once. ScoreCAM and AblationCAM do one forward pass per channel
+    of the target layer (very slow on cpu), so they use resnet18's 64-channel `layer1`
+    rather than the default 512-channel layer. ScoreCAM also guards the device
+    mismatch in pytorch_grad_cam <1.5.0.
+    """
     model = cnn.CNN(
         "resnet18",
         classes=[0, 1],
@@ -1648,51 +1700,29 @@ def test_generate_cams_methods(test_df):
     )
     import pytorch_grad_cam
 
-    methods_dict = {
-        "gradcam": pytorch_grad_cam.GradCAM,
-        "hirescam": pytorch_grad_cam.HiResCAM,
-        "scorecam": pytorch_grad_cam.ScoreCAM,
-        "gradcam++": pytorch_grad_cam.GradCAMPlusPlus,
-        "ablationcam": pytorch_grad_cam.AblationCAM,
-        "xgradcam": pytorch_grad_cam.XGradCAM,
-        "eigencam": pytorch_grad_cam.EigenCAM,
-        "eigengradcam": pytorch_grad_cam.EigenGradCAM,
-        "layercam": pytorch_grad_cam.LayerCAM,
-        "fullgrad": pytorch_grad_cam.FullGrad,
-        "gradcamelementwise": pytorch_grad_cam.GradCAMElementWise,
-    }
-    # use each class
-    for method_cls in methods_dict.values():
-        _ = model.generate_cams(test_df, method=method_cls)
+    slow_methods = ("scorecam", "ablationcam")
+    for method_str in [
+        "gradcam",
+        "hirescam",
+        "scorecam",
+        "gradcam++",
+        "ablationcam",
+        "xgradcam",
+        "eigencam",
+        "eigengradcam",
+        "layercam",
+        "fullgrad",
+        "gradcamelementwise",
+    ]:
+        kwargs = (
+            dict(target_layers=[model.network.layer1])
+            if method_str in slow_methods
+            else {}
+        )
+        _ = model.generate_cams(test_df, method=method_str, **kwargs)
 
-    # use each method's string name
-    for method_str in methods_dict.keys():
-        _ = model.generate_cams(test_df, method=method_str)
-
-
-@grad_cam_deps
-def test_generate_cam_all_architectures(test_df):
-    for arch_name in cnn_architectures.ARCH_DICT.keys():
-        try:
-            arch = cnn_architectures.ARCH_DICT[arch_name](
-                num_classes=2, num_channels=1, weights=None
-            )
-            model = cnn.CNN(
-                architecture=arch,
-                classes=[0, 1],
-                sample_duration=5.0,
-                sample_rate=22050,
-                channels=1,
-            )
-            if arch_name in ("alexnet", "vgg11_bn"):
-                # don't use MPS bc of adaptive pooling implementation gap
-                # as of April 2026
-                if str(model.device) == "mps":
-                    # model.device = "cpu"
-                    continue  # skip test for MPS for these architectures because of adaptive pooling implementation gap as of April 2026
-            _ = model.generate_cams(test_df.head(1))
-        except Exception as e:
-            raise Exception(f"{arch_name} failed") from e
+    # passing the class rather than the string
+    _ = model.generate_cams(test_df, method=pytorch_grad_cam.GradCAM)
 
 
 @grad_cam_deps
@@ -1736,10 +1766,8 @@ def test_generate_cams_missing_grad_cam_error(monkeypatch, test_df):
         model.generate_cams(test_df)
 
 
-def test_train_with_posixpath(train_df, temp_model_dir):
-    """test that train works with pathlib.Path objects"""
-    from pathlib import Path
-
+def test_train_dataloader_with_posixpath(train_df):
+    """test that training dataloader works with pathlib.Path objects in the index"""
     model = cnn.CNN(
         architecture="resnet18",
         classes=[0, 1],
@@ -1747,24 +1775,11 @@ def test_train_with_posixpath(train_df, temp_model_dir):
         sample_rate=22050,
         arch_weights=None,
     )
-
-    # turn the file paths into Path objects.
-    posix_paths = [Path(p) for p in train_df.index]
-
-    # change the index of train_df to be the Path objects
-    train_df.index = posix_paths
-
-    model.train(
-        train_df,
-        train_df,
-        save_path=temp_model_dir,
-        steps=1,
-        batch_size=2,
-        save_interval=10,
-        num_workers=0,
-    )
-
-    # No need to manually remove directory - fixture handles cleanup
+    train_df.index = [Path(p) for p in train_df.index]
+    loader = model.train_dataloader(train_df, batch_size=2, num_workers=0)
+    batch = next(iter(loader))
+    assert len(batch) == 2
+    assert isinstance(batch[0], AudioSample)
 
 
 def test_predict_posixpath_missing_files(missing_file_df, test_df):
@@ -1795,32 +1810,6 @@ def test_predict_posixpath_missing_files(missing_file_df, test_df):
     assert (
         missing_file_df.index.values[0] in invalid_samples.reset_index()["file"].values
     )
-
-
-def test_embed(test_df):
-    from opensoundscape.ml.cnn_architectures import list_architectures
-
-    for arch in list_architectures():
-        try:
-            m = cnn.SpectrogramClassifier(
-                classes=[0],
-                single_target=False,
-                architecture=arch,
-                sample_duration=5,
-                sample_rate=22050,
-                arch_weights=None,
-            )
-            if arch in ("alexnet", "vgg11_bn"):
-                # don't use MPS bc of adaptive pooling implementation gap
-                # as of April 2026
-                if str(m.device) == "mps":
-                    m.device = "cpu"
-            embeddings = m.embed(samples=test_df, avgpool=True, progress_bar=False)
-            assert embeddings.shape[0] == 2
-            assert len(embeddings.shape) == 2
-            assert isinstance(embeddings, pd.DataFrame)
-        except Exception as e:
-            raise Exception(f"{arch} failed") from e
 
 
 def test_embed_no_avgpool(test_df):
@@ -2011,99 +2000,6 @@ def test_freeze_layers_except_and_unfreeze():
             assert param.requires_grad
         else:
             assert not param.requires_grad
-
-
-def test_freeze_feature_extractor_all_arch():
-    """freeze_feature_extractor() should result in only the classifier layer having requires_grad=True
-
-    all other params will have requires_grad=False. Classifier layer is determined by .classifier property
-    """
-    for arch_name in cnn_architectures.ARCH_DICT.keys():
-        try:
-            arch = cnn_architectures.ARCH_DICT[arch_name](
-                num_classes=2, num_channels=1, weights=None
-            )
-            model = cnn.CNN(
-                architecture=arch,
-                classes=[0, 1],
-                sample_duration=5.0,
-                sample_rate=22050,
-                channels=1,
-            )
-            model.freeze_feature_extractor()
-
-            clf_params = list([id(x) for x in model.classifier.parameters()])
-            for p in model.network.parameters():
-                if id(p) in clf_params:
-                    assert p.requires_grad
-                else:
-                    assert not p.requires_grad
-        except Exception as e:
-            raise Exception(f"{arch_name} failed") from e
-
-
-def test_change_classifier_all_arch():
-    """change_classifier should change the classes attribute and the output layer of the network"""
-    for arch_name in cnn_architectures.ARCH_DICT.keys():
-        try:
-            model = cnn.CNN(
-                architecture=arch_name,
-                classes=[0, 1],
-                sample_duration=5.0,
-                sample_rate=22050,
-                channels=1,
-            )
-            if arch_name == "squeezenet1_0":
-                # not supported (squeezenet has conv2d classifier)
-                continue
-            else:
-                new_clf = torch.nn.Linear(model.classifier.in_features, 3)
-                model.change_classifier(new_clf, classes=[0, 1, 2])
-                assert model.classes == [0, 1, 2]
-                assert model.classifier.out_features == 3
-                # try forward pass
-                assert model.network(torch.randn(1, 1, 224, 224)).shape == (1, 3)
-
-                # also try with MLPClassifier
-                hidden_layers = ()
-                model.change_classifier(
-                    MLPClassifier(
-                        input_size=model.classifier.in_features,
-                        output_size=3,
-                        hidden_layer_sizes=hidden_layers,
-                        classes=[0, 1, 2],
-                    ),
-                    classes=[0, 1, 2],
-                )
-                assert model.classes == [0, 1, 2]
-                assert model.classifier.out_features == 3
-                # try forward pass
-                assert model.network(torch.randn(1, 1, 224, 224)).shape == (1, 3)
-
-        except Exception as e:
-            raise Exception(f"{arch_name} failed") from e
-
-
-def test_change_classes_all_arch():
-    """change_classes should change the classes attribute and the output layer of the network"""
-    for arch_name in cnn_architectures.ARCH_DICT.keys():
-        try:
-            model = cnn.CNN(
-                architecture=arch_name,
-                classes=[0, 1],
-                sample_duration=5.0,
-                sample_rate=22050,
-                channels=1,
-            )
-            if arch_name == "squeezenet1_0":
-                # not supported (squeezenet has conv2d classifier)
-                continue
-            else:
-                model.change_classes([0, 1, 2])
-                assert model.classes == [0, 1, 2]
-                assert model.classifier.out_features == 3
-        except Exception as e:
-            raise Exception(f"{arch_name} failed") from e
 
 
 def test_change_classes_mlp_classifier():
@@ -2579,7 +2475,7 @@ def test_save_onnx(onnx_save_path, test_sample_tuple):
 
     # Example 2: Exporting a model with customized preprocessing transforms
     model = CNN(
-        architecture="efficientnet_b0",
+        architecture="resnet18",
         classes=[0, 1, 2, 3],
         sample_duration=3,
         preprocessor_cls=preprocessors.TorchSpectrogramPreprocessor,
@@ -2592,6 +2488,7 @@ def test_save_onnx(onnx_save_path, test_sample_tuple):
         spec_hop_length=128,
         # resize_ft=(200, 512), # using resize_ft breaks serialization for json save/load!
         n_mels=64,
+        arch_weights=None,
     )
     onnx_program = model.save_onnx(onnx_save_path)
 

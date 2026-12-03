@@ -36,7 +36,7 @@ The documentation is organized into the following sections:
 **Installation**: 
 
     * Installation instructions for Windows, Mac, and Linux operating systems. For cluster or cloud environments, follow the Linux operating system instructions
-    * Instructions for using OpenSoundscape with different utilities, e.g. Jupyter, Google Colab, and Poetry (for contributors)
+    * Instructions for using OpenSoundscape with different utilities, e.g. Jupyter, Google Colab, and uv (for contributors)
 
 **Tutorials**: 
 
@@ -89,7 +89,6 @@ Suggested citation:
 
    installation/mac_and_linux.md
    installation/windows.md
-   installation/from_yml.md
    installation/jupyter.md
    installation/google_colab.md
    installation/contributors.md

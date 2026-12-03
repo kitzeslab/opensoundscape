@@ -2,7 +2,7 @@
 
 # <img src="docs/_static/logo_short.svg" alt="logo" height="40"/> OpenSoundscape
 
-[![CI](https://github.com/kitzeslab/opensoundscape/actions/workflows/poetry.yml/badge.svg?branch=master)](https://github.com/kitzeslab/opensoundscape/actions/workflows/poetry.yml)
+[![CI](https://github.com/kitzeslab/opensoundscape/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/kitzeslab/opensoundscape/actions/workflows/ci.yml)
 [![Documentation Status](https://readthedocs.org/projects/opensoundscape/badge/?version=latest)](http://opensoundscape.org/en/latest/?badge=latest)
 
 OpenSoundscape (OPSO) is free and open source Python utility library analyzing bioacoustic data. 
@@ -54,7 +54,7 @@ Details about installation are available on the OpenSoundscape documentation at 
 
 * Most users should install OpenSoundscape via pip, preferably within a virtual environment: `pip install --upgrade opensoundscape`. 
 * To use OpenSoundscape in Jupyter Notebooks (e.g. for tutorials), follow the installation instructions for your operating system, then follow the "Jupyter" instructions.
-* Contributors and advanced users can also use Poetry to install OpenSoundscape using the "Contributor" instructions
+* Contributors and advanced users can also use [uv](https://docs.astral.sh/uv/) to install OpenSoundscape using the "Contributor" instructions
 
 #### Will OpenSoundscape work on my machine?
 
