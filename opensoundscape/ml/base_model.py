@@ -4,6 +4,7 @@ import warnings
 from pathlib import Path
 
 import torch
+import pandas as pd
 from torchmetrics import Accuracy
 
 import opensoundscape
@@ -404,6 +405,8 @@ class BaseModule:
         # for convenience, convert str/pathlib.Path to list of length 1
         if isinstance(samples, (str, Path)):
             samples = [samples]
+        elif isinstance(samples, (pd.Index, pd.api.extensions.ExtensionArray)):
+            samples = list(samples)
 
         return self.inference_dataloader_cls(
             samples=samples,
