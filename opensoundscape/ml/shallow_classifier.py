@@ -1,3 +1,5 @@
+"""Shallow (MLP) classifiers trained on embeddings, and tools for embedding datasets"""
+
 import warnings
 
 from typing import Literal

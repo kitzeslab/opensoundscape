@@ -1,3 +1,5 @@
+"""Interactive and static visualization of audio clips, spectrograms and embeddings"""
+
 from opensoundscape.audio import Audio
 from opensoundscape.spectrogram import Spectrogram
 

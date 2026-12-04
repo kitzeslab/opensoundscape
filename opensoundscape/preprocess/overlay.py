@@ -1,3 +1,5 @@
+"""Augmentations that overlay other samples (e.g. background noise) onto a sample"""
+
 import random
 import warnings
 import numpy as np

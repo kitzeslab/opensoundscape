@@ -1,3 +1,5 @@
+"""Lightning module wrapping OpenSoundscape models for training with PyTorch Lightning"""
+
 import warnings
 from pathlib import Path
 import warnings

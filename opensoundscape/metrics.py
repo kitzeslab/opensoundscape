@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+"""Evaluation metrics for single- and multi-target classification outputs"""
 import sklearn.metrics as M
 import pandas as pd
 

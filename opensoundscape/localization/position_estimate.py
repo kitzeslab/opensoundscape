@@ -1,3 +1,5 @@
+"""Position estimates of sound sources and their uncertainty"""
+
 import pandas as pd
 import numpy as np
 

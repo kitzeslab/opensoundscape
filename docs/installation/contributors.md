@@ -30,6 +30,15 @@ ensure the code is consistent with the rest of the package:
 * Run the test suite using `uv run pytest` (see [Running tests](#running-tests) for faster options)
 * Format the code with `black` style (from the top level of the repo): `uv run black .`
 
+### Public, advanced and private API
+OpenSoundscape has three API tiers (see [API stability](../api_stability)). New code defaults to **private**:
+* Name new helper functions and modules with a leading underscore (e.g. `_utils.py`, `_helper()`) unless users should call them.
+* Adding a name to `opensoundscape/__init__.py` / `__all__` (tier 1) is a deliberate, reviewed change: update `tests/test_public_api.py`, the [API Reference](../api_reference), and prefer using it in tutorials.
+* A new public (non-underscore) module must be added to a page in `docs/advanced_api/` (enforced by `tests/test_docs_coverage.py`) and have a one-line module docstring.
+* Tutorials and the README should use tier-1 names (`from opensoundscape import Audio`); import advanced names explicitly and label them as advanced.
+* Moving or renaming a module that defines a class or function registered for saving models/preprocessors changes the saved paths: keep the old path working (see `tests/test_serialization_compat.py`).
+* After changing public names, regenerate the inventory with `uv run python docs/generate_api_tiers.py`.
+
 ### Running tests
 
 `uv run pytest` runs the whole suite (about 1.5 minutes on an Apple Silicon laptop). Some tests are

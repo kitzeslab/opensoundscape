@@ -45,7 +45,15 @@ extensions = [
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 # This pattern also affects html_static_path and html_extra_path.
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+exclude_patterns = [
+    "_build",
+    "Thumbs.db",
+    ".DS_Store",
+    # developer notes, not part of the published documentation
+    "api_migration_progress.md",
+    "api_stability_migration_plan.md",
+    "feat_new_train_defaults_review.md",
+]
 
 nbsphinx_kernel_name = "python3"
 

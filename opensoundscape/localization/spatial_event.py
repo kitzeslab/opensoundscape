@@ -1,3 +1,5 @@
+"""SpatialEvent: a sound event detected on multiple synchronized receivers"""
+
 import warnings
 import numpy as np
 import datetime

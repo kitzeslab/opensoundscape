@@ -1,3 +1,5 @@
+"""SynchronizedRecorderArray: localize sound sources from synchronized recorders"""
+
 import warnings
 import numpy as np
 import datetime

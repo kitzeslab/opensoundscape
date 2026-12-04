@@ -25,7 +25,7 @@ OpenSoundscape's documentation can be found on [OpenSoundscape.org](https://open
 
 For examples of how to use OpenSoundscape, see the [Quick Start Guide](#quick-start-guide) below.
 
-For full API documentation and tutorials on how to use OpenSoundscape to work with audio and spectrograms, train machine learning models, apply trained machine learning models to acoustic data, and detect periodic vocalizations using RIBBIT, see the [documentation](http://opensoundscape.org).
+For full API documentation and tutorials on how to use OpenSoundscape to work with audio and spectrograms, train machine learning models, apply trained machine learning models to acoustic data, and detect periodic vocalizations using RIBBIT, see the [documentation](http://opensoundscape.org). The documentation separates the stable public API (names importable from `opensoundscape`, e.g. `from opensoundscape import Audio`) from the [advanced API](https://opensoundscape.org/en/latest/advanced_api/index.html) (modules you import explicitly, e.g. `opensoundscape.signal_processing`); see [API stability](https://opensoundscape.org/en/latest/api_stability.html).
 
 
 ## Contact & Citation

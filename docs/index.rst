@@ -48,9 +48,17 @@ The documentation is organized into the following sections:
 
     * An introduction to a philosophy for training and using classifiers, influenced by our lab's work using bioacoustic classifiers for large-scale bioacoustic monitoring of animal sounds
 
-**Codebase Documentation**:
+**API Reference**:
 
-    * Documentation for the entire API ("application programming interface") of OpenSoundscape: its functions (and their arguments) and classes (and their methods).
+    * Documentation for the public API of OpenSoundscape: the classes and functions importable directly from ``opensoundscape`` (e.g. ``from opensoundscape import Audio``), which the tutorials use.
+
+**Advanced API**:
+
+    * Documentation for the modules you import explicitly for more specialized functionality (e.g. ``opensoundscape.signal_processing``, ``opensoundscape.ml.cnn_architectures``), grouped by purpose.
+
+**API Stability**:
+
+    * The three API tiers (public, advanced, private), what each one promises, and what changed when they were introduced.
 
 
 Contact & Citation
@@ -134,10 +142,14 @@ Suggested citation:
    classifier_guide/retrain_cnn
    
 .. toctree::
-   :maxdepth: 4
+   :maxdepth: 2
+   :hidden:
    :caption: API Documentation
 
-   source/opensoundscape
+   api_reference
+   advanced_api/index
+   api_stability.md
+   api_tiers.md
 
 
 

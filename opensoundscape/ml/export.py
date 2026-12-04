@@ -1,3 +1,5 @@
+"""Export trained models to ONNX programs"""
+
 from opensoundscape.ml.cnn_architectures import set_layer_from_name
 import copy
 import warnings

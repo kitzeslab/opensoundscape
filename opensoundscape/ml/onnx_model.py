@@ -1,3 +1,5 @@
+"""Run inference with models exported to ONNX"""
+
 import json
 
 import numpy as np

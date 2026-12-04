@@ -1,3 +1,5 @@
+"""Example audio and paths to the sample data bundled with OpenSoundscape"""
+
 from opensoundscape.audio import Audio
 from pathlib import Path
 from opensoundscape.utils import make_clip_df

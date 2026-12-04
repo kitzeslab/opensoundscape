@@ -1,3 +1,5 @@
+"""SongSpace: embedding-based agile modeling for finding and classifying sounds"""
+
 import json
 from typing import Literal
 import warnings

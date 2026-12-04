@@ -1,3 +1,5 @@
+"""Learning rate schedulers"""
+
 import torch
 
 
