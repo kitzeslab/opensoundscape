@@ -336,5 +336,191 @@ def test_localize_synthetic_2d_recovers_position(synthetic_2d):
     assert error <= tol, f"2D localization error {error:.2f}m exceeds tolerance {tol}m"
 
 
+# ---------- vectorized implementation, pair normalization, peak extraction ----------
+
+
+def _scalar_time_delay_intervals(rec, grid, sr, c, resolution):
+    """Straightforward per-cell, per-pair reference implementation of the
+    gradient-based accumulation limits (eqs 9, 12-14) used to check the
+    vectorized compute_time_delay_intervals"""
+    import itertools
+
+    ids = list(rec.index)
+    out_min, out_max = {}, {}
+    for a, b in itertools.permutations(ids, 2):
+        lo, hi = [], []
+        for g in grid.values:
+            ra, rb = rec.loc[a].values, rec.loc[b].values
+            da, db = np.linalg.norm(g - ra) + 1e-6, np.linalg.norm(g - rb) + 1e-6
+            grad = ((g - rb) / db - (g - ra) / da) / c
+            mag = np.linalg.norm(grad)
+            theta = np.pi / 2 if len(g) < 3 else np.arccos(grad[2] / mag)
+            phi = np.arctan2(grad[1], grad[0])
+            eps = 1e-12
+            d = (
+                0.5
+                * resolution
+                * min(
+                    1 / abs(np.cos(phi) * np.sin(theta) + eps),
+                    1 / abs(np.sin(phi) * np.sin(theta) + eps),
+                    1 / abs(np.cos(theta) + eps),
+                )
+            )
+            center = (db - da) / c
+            lo.append(np.round((center - mag * d) * sr))
+            hi.append(np.round((center + mag * d) * sr))
+        out_min[(a, b)], out_max[(a, b)] = lo, hi
+    return pd.DataFrame(out_min), pd.DataFrame(out_max)
+
+
+@pytest.mark.parametrize("fixture_name", ["synthetic_2d", "synthetic_3d"])
+def test_vectorized_intervals_match_scalar_reference(fixture_name, request):
+    _, rec_pos, _, sr = request.getfixturevalue(fixture_name)
+    smap = msrp.SearchMap(
+        rec_pos, sr, resolution=2.0, margin=2.0, compute_time_intervals=True
+    )
+    assert len(smap.search_points) > 20
+    ref_min, ref_max = _scalar_time_delay_intervals(
+        rec_pos, smap.search_points, sr, 343.0, 2.0
+    )
+    np.testing.assert_array_equal(smap.time_delay_min.to_numpy(), ref_min.to_numpy())
+    np.testing.assert_array_equal(smap.time_delay_max.to_numpy(), ref_max.to_numpy())
+
+
+@pytest.mark.parametrize("normalize_pairs", [False, True])
+@pytest.mark.parametrize(
+    "agg,callable_equiv",
+    [
+        ("sum", lambda v: float(np.sum(v))),
+        ("mean", lambda v: float(np.mean(v))),
+    ],
+)
+def test_fast_aggregation_matches_python_loop(
+    synthetic_2d, agg, callable_equiv, normalize_pairs
+):
+    """cumulative-sum fast path == generic callable (python loop) path"""
+    signals, rec_pos, _, sr = synthetic_2d
+    smap = msrp.SearchMap(rec_pos, sr, resolution=3.0, margin=0)
+    kw = dict(freq_low=400, freq_high=3000, normalize_pairs=normalize_pairs)
+    fast = msrp.compute_msrp(signals, smap, aggregation_fn=agg, **kw)
+    slow = msrp.compute_msrp(signals, smap, aggregation_fn=callable_equiv, **kw)
+    np.testing.assert_allclose(fast.values, slow.values, rtol=1e-6, atol=1e-6)
+
+
+def test_pair_max_matches_python_loop(synthetic_2d):
+    signals, rec_pos, _, sr = synthetic_2d
+    smap = msrp.SearchMap(rec_pos, sr, resolution=3.0, margin=0)
+    kw = dict(freq_low=400, freq_high=3000)
+    fast = msrp.compute_msrp(signals, smap, aggregation_fn="pair_max", **kw)
+
+    # reference: mean over pairs of max envelope within each window
+    import itertools
+    from scipy.signal import hilbert
+    from opensoundscape.signal_processing import gcc
+
+    n = len(next(iter(signals.values())))
+    pairs = list(itertools.combinations(signals.keys(), 2))
+    env = {
+        p: np.abs(hilbert(gcc(signals[p[1]], signals[p[0]], "phat", (400, 3000), sr)))
+        for p in pairs
+    }
+    expected = []
+    for g in range(len(smap.search_points)):
+        vals = []
+        for p in pairs:
+            lo = int(smap.time_delay_min[p].iloc[g]) + n - 1
+            hi = int(smap.time_delay_max[p].iloc[g]) + n - 1
+            if hi >= lo and hi >= 0 and lo <= len(env[p]) - 1:
+                vals.append(env[p][max(lo, 0) : min(hi, len(env[p]) - 1) + 1].max())
+        expected.append(np.mean(vals) if vals else 0.0)
+    np.testing.assert_allclose(fast.values, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_normalize_envelopes_robust_zscore():
+    rng = np.random.default_rng(0)
+    env = np.abs(rng.normal(size=(3, 5000))) * np.array([[1.0], [10.0], [0.1]])
+    env[1, 100] = 1e6  # a huge outlier must not change the scale of that row
+    z = msrp.normalize_envelopes(env)
+    np.testing.assert_allclose(np.median(z, axis=1), 0, atol=1e-9)
+    mad = 1.4826 * np.median(np.abs(z - np.median(z, axis=1, keepdims=True)), axis=1)
+    np.testing.assert_allclose(mad, 1, rtol=1e-6)
+
+
+def test_pair_normalization_equalizes_pair_scale(synthetic_2d):
+    """with the unfiltered 'cc' filter pair scale follows signal amplitude; z-scoring removes it"""
+    signals, rec_pos, source, sr = synthetic_2d
+    scaled = dict(signals)
+    scaled["r0"] = scaled["r0"] * 1000  # one receiver is much louder
+    smap = msrp.SearchMap(rec_pos, sr, resolution=1.0, margin=0)
+    kw = dict(freq_low=400, freq_high=3000, cc_filter="cc", aggregation_fn="sum")
+    raw = msrp.compute_msrp(scaled, smap, normalize_pairs=False, **kw)
+    norm = msrp.compute_msrp(scaled, smap, normalize_pairs=True, **kw)
+    err_norm = np.linalg.norm(np.array(norm.idxmax()) - source)
+    err_raw = np.linalg.norm(np.array(raw.idxmax()) - source)
+    assert err_norm <= 1.6
+    assert err_norm <= err_raw
+
+
+def test_find_peaks_separated_and_ordered():
+    xs, ys = np.meshgrid(np.arange(0, 60.0), np.arange(0, 60.0))
+    pts = np.c_[xs.ravel(), ys.ravel()]
+    power = (
+        np.exp(-((pts - [15, 15]) ** 2).sum(1) / 8) * 1.0
+        + np.exp(-((pts - [40, 45]) ** 2).sum(1) / 8) * 0.6
+        + np.random.default_rng(0).normal(0, 0.01, len(pts))
+    )
+    pm = pd.Series(power, index=pd.MultiIndex.from_arrays([pts[:, 0], pts[:, 1]]))
+    peaks = msrp.find_peaks(pm, n_peaks=2, min_separation=10)
+    assert len(peaks) == 2
+    assert peaks["power"].is_monotonic_decreasing
+    np.testing.assert_allclose(peaks["location"].iloc[0], (15, 15), atol=1)
+    np.testing.assert_allclose(peaks["location"].iloc[1], (40, 45), atol=1)
+    # min_zscore drops weak/noise peaks
+    assert len(msrp.find_peaks(pm, n_peaks=10, min_separation=10, min_zscore=20)) == 2
+    # every returned pair of peaks is at least min_separation apart
+    locs = np.array(list(msrp.find_peaks(pm, n_peaks=6, min_separation=10)["location"]))
+    d = np.linalg.norm(locs[:, None] - locs[None], axis=2) + np.eye(len(locs)) * 1e9
+    assert d.min() > 10
+
+
+def test_localize_returns_peaks_and_null_pvalue(synthetic_2d):
+    signals, rec_pos, source, sr = synthetic_2d
+    smap = msrp.SearchMap(rec_pos, sr, resolution=1.0, margin=5.0)
+    out = msrp.localize(
+        signals,
+        smap,
+        freq_low=400,
+        freq_high=3000,
+        n_peaks=3,
+        n_null=20,
+        random_state=0,
+    )
+    peaks = out["peaks"]
+    assert {"location", "power", "zscore", "p_value"} <= set(peaks.columns)
+    assert peaks["location"].iloc[0] == out["location"]
+    assert peaks["p_value"].iloc[0] <= 0.1  # real source: peak beats decohered null
+
+    # noise-only signals: the peak should not be significant
+    rng = np.random.default_rng(5)
+    noise = {k: rng.normal(size=len(v)) for k, v in signals.items()}
+    out_n = msrp.localize(
+        noise, smap, freq_low=400, freq_high=3000, n_null=40, random_state=0
+    )
+    assert out_n["peaks"]["p_value"].iloc[0] > 0.05
+
+
+def test_subset_does_not_modify_parent_tables(synthetic_2d):
+    _, rec_pos, _, sr = synthetic_2d
+    smap = msrp.SearchMap(rec_pos, sr, resolution=2.0, margin=2.0)
+    n_cells, shape = len(smap.search_points), smap.time_delay_min.shape
+    sub = smap.subset(["r0", "r1", "r2"], margin=0)
+    assert len(smap.search_points) == n_cells and smap.time_delay_min.shape == shape
+    assert len(sub.search_points) <= n_cells
+    assert sub.time_delay_min.shape == (len(sub.search_points), 3)
+    assert list(sub.time_delay_min.index) == [
+        tuple(r) for r in sub.search_points.values
+    ]
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

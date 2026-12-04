@@ -4,6 +4,28 @@ This module contains Python translations of the MSRP localization functions
 originally implemented in Matlab by Tim Huang, then in R by Richard Hedley (locaR package)
 
 #TODO: refactor to use list of (x,y,z) positions instead of requiring cubic grid
+
+Potential future addition: MSRP + TDOA least-squares refinement ("hybrid")
+    MSRP is robust to noise and can return multiple sources, but its accuracy is limited
+    by the grid resolution. TDOA least squares (`localization_algorithms.least_squares_localize`)
+    can be accurate to well below the grid resolution, but needs a reasonable starting point
+    and correct delay picks; one wrong GCC peak can pull the solution far off. A hybrid
+    would combine them for each peak returned by `localize()` (`out["peaks"]`):
+
+    1. Take the MSRP peak location as the starting point x0.
+    2. For each receiver pair (reference receiver = e.g. the nearest/loudest one), predict
+       the TDOA at x0 and pick the GCC maximum only within a narrow window around that
+       prediction (about the delay uncertainty of the grid cell, e.g. a few ms), rather
+       than over all physically possible delays.
+    3. Run least squares from x0 on those constrained TDOAs (optionally a robust loss), and
+       report the refined location along with its residuals as a quality measure.
+    4. Fall back to the MSRP location if the refined solution is far from x0 or residuals
+       are large.
+
+    Constraining the picks to the MSRP-predicted window is essential: refining against
+    unconstrained TDOA picks just reproduces the TDOA-only solution, including its failures.
+    The hybrid is not implemented yet; it should be validated against recordings with known
+    source positions before being added.
 """
 
 import itertools
@@ -104,7 +126,9 @@ class SearchMap:
         """
         import copy
 
-        subset_grid = copy.deepcopy(self)
+        # shallow copy: the (large) full-array time-delay tables are not duplicated;
+        # the subset's own search points and tables are assigned below
+        subset_grid = copy.copy(self)
 
         # what do we do when there are pairs in the opposite order?
 
@@ -132,12 +156,12 @@ class SearchMap:
         )
         subset_grid.search_points = self.search_points[point_mask]
 
-        if subset_grid.time_delay_max is not None:
-            # subset pairwise time intervals by included points (index) then by receiver pairs (columns)
-            subset_grid.time_delay_max = self.time_delay_max[point_mask][rec_pairs]
-        if subset_grid.time_delay_min is not None:
-            # subset pairwise time intervals by included points (index) then by receiver pairs (columns)
-            subset_grid.time_delay_min = self.time_delay_min[point_mask][rec_pairs]
+        # subset pairwise time intervals by receiver pairs (columns) first, which is
+        # much smaller than the full table, then by included points (rows)
+        if self.time_delay_max is not None:
+            subset_grid.time_delay_max = self.time_delay_max[rec_pairs][point_mask]
+        if self.time_delay_min is not None:
+            subset_grid.time_delay_min = self.time_delay_min[rec_pairs][point_mask]
 
         return subset_grid
 
@@ -170,157 +194,154 @@ def filter_points_to_convex_hull(points, boundary_points, margin=0):
 
 
 def compute_time_delay_intervals(
-    receiver_positions, grid_positions, sample_rate, speed_of_sound, resolution
+    receiver_positions,
+    grid_positions,
+    sample_rate,
+    speed_of_sound,
+    resolution,
+    chunk_elements=20_000_000,
 ):
     """Pre-compute time-delay boundaries for pairs of receivers at cubic search grid cells
+
+    Vectorized over grid points and receiver pairs (processed in chunks of grid
+    points to bound memory). Implements the gradient-based accumulation limits of the
+    M-SRP algorithm (eqs. 9, 12-14).
 
     Args:
         receiver_positions: pd.DataFrame with receiver positions in meters, shape (N, 2) or (N, 3)
         grid_positions: pd.DataFrame with grid positions in meters, shape (M, 2) or (M, 3)
         sample_rate: float, sample rate in Hz
         speed_of_sound: float, speed of sound in m/s
+        resolution: edge length of the (cubic) grid cells in meters
+        chunk_elements: max number of (grid point x receiver pair x dimension) float
+            elements held in memory at once; lower to reduce peak memory
 
     Returns:
-        dict containing InitData with precomputed valid time delay intervals in samples
-        for each grid point and receiver pair
-            The 'T1' and 'T2' arrays have shape (nx, ny, nz, NIJ) where:
-            - nx, ny, nz are the spatial dimensions from search_map
-            - NIJ is the number of receiver pairs
+        (t_min, t_max): two pd.DataFrames of int32 sample delays, index = grid
+        coordinate tuples, columns = ordered receiver-pair tuples (all permutations,
+        so both (a,b) and (b,a) can be looked up)
 
     Author: Sam Lapp, translated from Tim Huang (original Matlab implementation) and Richard Hedley
     (R implementation)
     """
-    import time
+    rec = receiver_positions.values.astype(float)  # (N, D)
+    grid = grid_positions.values.astype(float)  # (G, D)
+    n_receivers, dims = rec.shape
 
-    # start_time = time.time()
+    # all ordered pairs of receivers, as integer positions into `rec`
+    pair_idx = np.array(list(itertools.permutations(range(n_receivers), 2))).T  # (2,P)
+    a_idx, b_idx = pair_idx
+    n_pairs = pair_idx.shape[1]
+    rec_ids = receiver_positions.index.to_numpy()
 
-    rec_coords = receiver_positions.values
-    n_receivers, dims = rec_coords.shape
+    T1 = np.zeros((len(grid), n_pairs), dtype=np.int32)
+    T2 = np.zeros((len(grid), n_pairs), dtype=np.int32)
 
-    sr = sample_rate  # for brevity
+    chunk = max(1, int(chunk_elements // max(1, n_pairs * dims)))
+    eps = 1e-12  # avoid division by zero; large values are ignored because of min()
+    for start in range(0, len(grid), chunk):
+        g = grid[start : start + chunk]  # (g, D)
+        # unit vectors from each receiver to the grid point, and distances
+        diff = g[:, None, :] - rec[None, :, :]  # (g, N, D)
+        dist = np.sqrt((diff**2).sum(axis=2)) + 1e-6  # (g, N)
+        unit = diff / dist[:, :, None]
 
-    # Create list of all pairwise comparisons
-    # NOTE: was .combinations to exploit symmetry, but using .permutations so that we can look up (a,b) and (b,a)
-    receiver_pairs = np.array(
-        list(itertools.permutations(receiver_positions.index, 2))
-    ).T
-    # Number of pairwise comparisons of receivers
-    n_receiver_pairs = receiver_pairs.shape[1]
+        # gradient of the time delay (eq 9), for every receiver pair: (g, P, D)
+        gradient_tau = (unit[:, b_idx, :] - unit[:, a_idx, :]) / speed_of_sound
+        grad_mag = np.linalg.norm(gradient_tau, axis=2)  # (g, P)
 
-    T1 = np.zeros((len(grid_positions), n_receiver_pairs), dtype=int)
-    T2 = np.zeros((len(grid_positions), n_receiver_pairs), dtype=int)
-
-    # Iterate over all grid points to compute time delay intervals for each receiver pair
-    for grid_idx in grid_positions.index:
-        grid_position = grid_positions.loc[grid_idx].values
-        # Distance vector from location (x,y,z) to each of N receivers
-        # Add small epsilon to avoid zero distances
-        rel_receiver_positions = grid_position - rec_coords
-        receiver_dist = pd.Series(
-            np.sqrt(np.sum(rel_receiver_positions**2, axis=1)) + 1e-6,
-            index=receiver_positions.index,
-        )
-
-        # Normalized directional differences divided by speed_of_sound (gradient of time delay)
-        # eq 9
-        # this is vectorized over all receiver pairs
-        gradient_tau = np.array(
-            [
-                (
-                    (
-                        (
-                            grid_position[dim]
-                            - receiver_positions.loc[receiver_pairs[1]].iloc[:, dim]
-                        )
-                        / receiver_dist.loc[receiver_pairs[1]]
-                    ).values
-                    - (
-                        (
-                            grid_position[dim]
-                            - receiver_positions.loc[receiver_pairs[0]].iloc[:, dim]
-                        )
-                        / receiver_dist.loc[receiver_pairs[0]]
-                    ).values
-                )
-                / speed_of_sound
-                for dim in range(dims)
-            ]
-        )
-
-        # magnitude of the gradient
-        grad_mag = np.linalg.norm(gradient_tau, axis=0)
-
-        """
-            Quoting the paper:
-
-            The IMTDF inside a volume can only take values in the range defined by its boundary
-            surface. Therefore, for each point of the grid, the problem of finding the GCC
-            accumulation limits of its volume of influence can be simplified to finding the
-            maximum and minimum values on the boundary surface.
-            ...
-            The accumulation limits for a symmetric volume surrounding a point of the grid can
-            be calculated by taking the product of the magnitude of the gradient and the
-            distance d that exists from the point to the boundary following the gradient’s
-            direction
-            """
-        # Calculate distance to boundary d of a cube with edge length resolution, following the gradient direction
-        # eq 12
-        # phi: azimuth angle, theta: elevation desceding from z-axis
-        # x = r * sin(theta) * cos(phi), y = r * sin(theta) * sin(phi), z = r * cos(theta)
-        # setting x,y,or z to resolution/2 gives
-        # dist to box edge = min distance to intersect the x=resolution/2, y=resolution/2, z=resolution/2 planes
-        # distance to plane in x: d_x = (resolution / 2) / np.abs(np.cos(phi) * np.sin(theta))
-        # distance to plane in y: d_y = (resolution / 2) / np.abs(np.sin(phi) * np.sin(theta))
-        # distance to plane in z: d_z = (resolution / 2) / np.abs(np.cos(theta))
+        # distance from the cell center to the cell edge along the gradient direction
+        # (eqs 12-14); theta: elevation from z-axis, phi: azimuth
         if dims < 3:
-            theta = np.repeat(np.pi / 2, receiver_pairs.shape[1])  # zero elevation
+            theta = np.full(grad_mag.shape, np.pi / 2)
         else:
-            theta = np.arccos(gradient_tau[2] / grad_mag)  # eq 13
-        eps = 1e-12  # avoid divsion by zero; large vallues will be ignored because of min()
-        phi = np.arctan2(gradient_tau[1], gradient_tau[0])  # eq 14
-        normalized_directional_distances = np.vstack(
+            theta = np.arccos(
+                np.clip(gradient_tau[:, :, 2] / np.maximum(grad_mag, eps), -1, 1)
+            )
+        phi = np.arctan2(gradient_tau[:, :, 1], gradient_tau[:, :, 0])
+        normalized_directional_distances = np.stack(
             [
-                1 / abs(np.cos(phi) * np.sin(theta) + eps),
-                1 / abs(np.sin(phi) * np.sin(theta) + eps),
-                1 / abs(np.cos(theta) + eps),
+                1 / np.abs(np.cos(phi) * np.sin(theta) + eps),
+                1 / np.abs(np.sin(phi) * np.sin(theta) + eps),
+                1 / np.abs(np.cos(theta) + eps),
             ]
         )
-        # d: dist_to_finite_element_edge_along_gradient, for a cube with edge length resolution
-        d = 0.5 * resolution * np.min(normalized_directional_distances, axis=0)
+        d = 0.5 * resolution * normalized_directional_distances.min(axis=0)
 
-        # Compute time delays in seconds
-        paired_distance_diff = (
-            receiver_dist.loc[receiver_pairs[1]].values
-            - receiver_dist.loc[receiver_pairs[0]].values
+        paired_distance_diff = dist[:, b_idx] - dist[:, a_idx]  # (g, P)
+        center = paired_distance_diff / speed_of_sound
+        half_width = grad_mag * d
+        T1[start : start + chunk] = np.round((center - half_width) * sample_rate)
+        T2[start : start + chunk] = np.round((center + half_width) * sample_rate)
+
+    columns = pd.MultiIndex.from_tuples(
+        [(rec_ids[i], rec_ids[j]) for i, j in pair_idx.T]
+    )
+    index = pd.MultiIndex.from_tuples([tuple(pos) for pos in grid])
+    return (
+        pd.DataFrame(T1, columns=columns, index=index),
+        pd.DataFrame(T2, columns=columns, index=index),
+    )
+
+
+def _pairwise_envelopes(signals, receiver_pairs, freq_low, freq_high, cc_filter, sr):
+    """GCC -> Hilbert envelope for each receiver pair; returns array (n_pairs, 2n-1)"""
+    envelopes = []
+    for rec_a, rec_b in receiver_pairs:
+        gcc_result = gcc(
+            signals[rec_b],  # target signal
+            signals[rec_a],  # reference signal
+            cc_filter=cc_filter,
+            frequency_range=(freq_low, freq_high),
+            sample_rate=sr,
         )
-        dT1 = (paired_distance_diff) / speed_of_sound - grad_mag * d
-        dT2 = (paired_distance_diff) / speed_of_sound + grad_mag * d
+        envelopes.append(np.abs(scipy_signal.hilbert(gcc_result)))
+    # float64 so that cumulative sums over long cross-correlations stay accurate
+    return np.stack(envelopes).astype(np.float64)
 
-        # convert time to samples
-        dT1 = np.round(dT1 * sr)
-        dT2 = np.round(dT2 * sr)
 
-        # Store in 3D arrays
-        T1[grid_idx, :] = dT1.astype(int)  # .flatten()
-        T2[grid_idx, :] = dT2.astype(int)  # .flatten()
+def normalize_envelopes(envelopes):
+    """Robustly z-score each row (receiver pair) of a GCC envelope array
 
-        # elapsed = time.time() - start_time
-        # print(f"Computed pairwise arrival times in {elapsed:.1f} seconds")
+    Subtracts the median and divides by 1.4826 * MAD of the full cross-correlation
+    envelope. Most lags in a GCC lie outside any physically possible delay window, so
+    these statistics describe the pair's noise floor. This puts all pairs on a common
+    scale so that a single pair with an unusually large or noisy correlation
+    cannot dominate the steered response power.
+    """
+    med = np.median(envelopes, axis=-1, keepdims=True)
+    mad = 1.4826 * np.median(np.abs(envelopes - med), axis=-1, keepdims=True)
+    return (envelopes - med) / np.maximum(mad, 1e-12)
 
-        # pairwise_time_delay_intervals = np.array([T1, T2])
 
-    # make 2 dfs with index (grid coord tuples), columns (receiver pair tuples)
-    t1_df = pd.DataFrame(
-        T1,
-        columns=[(i, j) for i, j in receiver_pairs.T],
-        index=[tuple(pos) for pos in grid_positions.values],
-    )
-    t2_df = pd.DataFrame(
-        T2,
-        columns=[(i, j) for i, j in receiver_pairs.T],
-        index=[tuple(pos) for pos in grid_positions.values],
-    )
-    return t1_df, t2_df
+_FAST_AGGREGATIONS = {np.sum: "sum", np.mean: "mean"}
+_STRING_AGGREGATIONS = ("sum", "mean", "pair_max")
+
+
+def _range_max(envelopes, lo, hi):
+    """Max of each row of `envelopes` (P, L) over inclusive windows [lo, hi] (G, P)
+
+    Uses a sparse table (O(L log L) to build, O(1) per query); windows must be
+    non-empty (hi >= lo) and inside [0, L-1].
+    """
+    n_pairs, length = envelopes.shape
+    table = [envelopes]
+    k = 1
+    while 2**k <= length:
+        prev = table[-1]
+        half = 2 ** (k - 1)
+        table.append(np.maximum(prev[:, :-half], prev[:, half:]))
+        k += 1
+    width = hi - lo + 1
+    level = np.floor(np.log2(np.maximum(width, 1))).astype(int)
+    pair_ix = np.broadcast_to(np.arange(n_pairs)[None, :], lo.shape)
+    out = np.empty(lo.shape)
+    for k in np.unique(level):
+        m = level == k
+        a = table[k][pair_ix[m], lo[m]]
+        b = table[k][pair_ix[m], hi[m] - 2**k + 1]
+        out[m] = np.maximum(a, b)
+    return out
 
 
 def compute_msrp(
@@ -329,13 +350,17 @@ def compute_msrp(
     freq_low,
     freq_high,
     cc_filter="phat",
-    aggregation_fn=np.sum,
+    aggregation_fn="sum",
+    normalize_pairs=False,
 ):
     """Calculate steered-response power for each search location.
 
-    This function computes generalized cross-correlations (GCC) for all receiver
-    pairs, applies a Hilbert transform, and aggregates correlation magnitudes
-    across valid time-delay windows defined in the provided SearchMap.
+    Computes generalized cross-correlations (GCC) for all receiver pairs, takes the
+    Hilbert envelope, optionally normalizes each pair's envelope to its own noise floor,
+    and aggregates envelope values across each cell's valid time-delay window.
+
+    Window sums are obtained from a cumulative sum of each pair's envelope, so the cost
+    is O(cells x pairs) array lookups rather than Python loops.
 
     Args:
         signals (dict): mapping receiver_id -> 1-D numpy array of audio samples.
@@ -350,14 +375,25 @@ def compute_msrp(
         cc_filter (str): cross-correlation filter passed to
             `opensoundscape.signal_processing.gcc`. Options include 'phat', 'roth',
             'scot', 'ht', 'cc', 'cc_norm'. Default: 'phat'.
-        aggregation_fn (callable): function to aggregate cross-correlation values
-            within a search-cell's valid time-delay windows (default: np.sum).
+        aggregation_fn: how to combine envelope values in each cell's windows.
+            Fast (vectorized) options:
+            - "sum" (or np.sum): sum of all envelope values in all windows (the
+              original M-SRP behavior).
+            - "mean" (or np.mean): mean over all envelope values pooled across pairs.
+            - "pair_max": mean over valid pairs of each pair's maximum envelope in its
+              window: the window is the cell's delay uncertainty, so the cell is scored
+              by the best-matching delay within it.
+            Any other callable is applied to the concatenated window values of each cell
+            (slow; python loop over cells).
+        normalize_pairs (bool): if True, z-score each pair's envelope
+            (see `normalize_envelopes`) before aggregation.
+
+    Pairs whose delay window for a cell lies entirely outside the correlation's lag
+    range are ignored for that cell; windows partly outside are truncated.
 
     Returns:
         pd.Series: steered-response power (SRP) indexed by grid-point coordinate
-            tuples (the same index as `search_map.time_delay_min` /
-            `search_map.time_delay_max`). Values are the aggregated cross correlation
-             values for each grid cell.
+            tuples (the same index as `search_map.time_delay_min`).
 
     Author: Sam Lapp, translated from Tim Huang (original Matlab implementation) and Richard Hedley
     (R implementation)
@@ -365,60 +401,139 @@ def compute_msrp(
     signal_len = len(next(iter(signals.values())))
     cc_len = signal_len * 2 - 1  # Length of cross-correlation result
 
-    # Add signal_len-1 to get 0-based center index corresponding to gcc output
-    t0 = search_map.time_delay_min.copy() + (signal_len - 1)
-    t0 = np.clip(t0, 0, cc_len - 1)
-    t1 = search_map.time_delay_max.copy() + (signal_len - 1)
-    t1 = np.clip(t1, 0, cc_len - 1)
-
-    # Initialize array to hold pairwise cross-correlations for each receiver pair
-    # that will be used in this localization
     receiver_pairs = list(itertools.combinations(list(signals.keys()), 2))
-    pairwise_cc = {}
-
-    # chek all pairs of receivers are included in time delay data
     for rec_pair in receiver_pairs:
-        if rec_pair not in t0.columns:
+        if rec_pair not in search_map.time_delay_min.columns:
             raise ValueError(f"Missing time delay data for receiver pair {rec_pair}")
 
-    # Compute generalized cross-correlation for all pairs
-    for receiver_pair in receiver_pairs:
-        # Use the gcc function from signal_processing.py
-        # with frequency range filtering; note ordering convention
-        gcc_result = gcc(
-            signals[receiver_pair[1]],  # target signal
-            signals[receiver_pair[0]],  # reference signal
-            cc_filter=cc_filter,  # phat is used in original implementation
-            frequency_range=(freq_low, freq_high),
-            sample_rate=search_map.sample_rate,
+    # (n_cells, n_pairs) window bounds as indices into the cross-correlation;
+    # signal_len-1 shifts lag 0 to the center index of the gcc output
+    lo = search_map.time_delay_min[receiver_pairs].to_numpy() + (signal_len - 1)
+    hi = search_map.time_delay_max[receiver_pairs].to_numpy() + (signal_len - 1)
+    valid = (hi >= lo) & (hi >= 0) & (lo <= cc_len - 1)  # nonempty & overlaps lags
+    lo = np.clip(lo, 0, cc_len - 1)
+    hi = np.clip(hi, 0, cc_len - 1)
+
+    envelopes = _pairwise_envelopes(
+        signals, receiver_pairs, freq_low, freq_high, cc_filter, search_map.sample_rate
+    )
+    if normalize_pairs:
+        envelopes = normalize_envelopes(envelopes)
+
+    agg = _FAST_AGGREGATIONS.get(aggregation_fn, aggregation_fn)
+    index = search_map.time_delay_min.index
+
+    if isinstance(agg, str):
+        if agg not in _STRING_AGGREGATIONS:
+            raise ValueError(f"unknown aggregation_fn '{agg}'")
+        # window sums via cumulative sum with a leading zero: S = C[hi+1] - C[lo]
+        csum = np.concatenate(
+            [np.zeros((len(receiver_pairs), 1)), np.cumsum(envelopes, axis=1)], axis=1
         )
+        pair_ix = np.arange(len(receiver_pairs))[None, :]
+        window_sum = csum[pair_ix, hi + 1] - csum[pair_ix, lo]
+        counts = np.where(valid, hi - lo + 1, 0)
+        window_sum = np.where(valid, window_sum, 0.0)
+        if agg == "sum":
+            power = window_sum.sum(axis=1)
+        elif agg == "mean":
+            power = window_sum.sum(axis=1) / np.maximum(counts.sum(axis=1), 1)
+        else:  # pair_max
+            wmax = np.where(valid, _range_max(envelopes, lo, hi), 0.0)
+            power = wmax.sum(axis=1) / np.maximum(valid.sum(axis=1), 1)
+        return pd.Series(power, index=index, dtype=float)
 
-        # Apply Hilbert transform and take absolute value
-        # Note: scipy.signal.hilbert returns the analytic signal
-        analytic_signal = scipy_signal.hilbert(gcc_result)
-        pairwise_cc[receiver_pair] = np.abs(analytic_signal)
-
-    # Initialize steered response power array with spatial dimensions (float dtype)
-    srp = pd.Series(0.0, index=t0.index, dtype=float)  # grid points as index
-
-    # Calculate steered response power for each spatial location
-    # by integrating over valid time delay ranges
-    for grid_point in t0.index:
+    # fallback: arbitrary aggregation callable over concatenated window values
+    power = np.zeros(len(index))
+    for g in range(len(index)):
         cell_ccs = []
-        for rec_pair in receiver_pairs:
-            # Build indices for valid time delay range
-            # They should already be clamped to [0, ML2-1]
-            tmin = t0.at[grid_point, rec_pair]
-            tmax = t1.at[grid_point, rec_pair]
-            if tmax >= tmin:
-                # >0 interval of valid time delays for this receiver pair in this grid cell
-                # include the cc values from this interval in aggregated steered response power
-                cell_ccs.extend(pairwise_cc[rec_pair][tmin : tmax + 1])
+        for p in range(len(receiver_pairs)):
+            if valid[g, p]:
+                cell_ccs.extend(envelopes[p, lo[g, p] : hi[g, p] + 1])
+        power[g] = agg(cell_ccs) if len(cell_ccs) else 0.0
+    return pd.Series(power, index=index, dtype=float)
 
-        # Aggregation: default is to sum the ccs for this cell over all receiver pairs
-        srp.at[grid_point] = aggregation_fn(cell_ccs)
 
-    return srp
+def find_peaks(power_map, n_peaks=5, min_separation=None, min_zscore=None):
+    """Extract multiple well-separated local maxima from an SRP map
+
+    Greedy non-maximum suppression: repeatedly take the highest remaining cell, then
+    discard all cells within `min_separation` meters of it.
+
+    Args:
+        power_map: pd.Series from `compute_msrp`, indexed by grid-point coordinate tuples
+        n_peaks: maximum number of peaks to return
+        min_separation: minimum distance (m) between returned peaks. Should be at
+            least a few grid cells, and about the width of the SRP main lobe; default
+            is 5x the median spacing between neighboring grid points
+        min_zscore: if not None, discard peaks whose robust z-score
+            ((power - median)/(1.4826 MAD) across the whole map) is below this value
+
+    Returns:
+        pd.DataFrame sorted by descending power with one row per peak: columns are
+        the coordinate columns ("x","y",("z") positions as a tuple in 'location'),
+        'power' and 'zscore'
+    """
+    coords = np.array([tuple(i) for i in power_map.index], dtype=float)
+    power = power_map.to_numpy()
+
+    if min_separation is None:
+        sample = coords[: min(len(coords), 2000)]
+        d = np.linalg.norm(sample[:, None] - sample[None], axis=2)
+        np.fill_diagonal(d, np.inf)
+        min_separation = 5 * np.median(d.min(axis=1)) if len(sample) > 1 else 0.0
+
+    med = np.median(power)
+    mad = 1.4826 * np.median(np.abs(power - med))
+    z = (power - med) / max(mad, 1e-12)
+
+    remaining = np.ones(len(power), dtype=bool)
+    rows = []
+    for _ in range(n_peaks):
+        if not remaining.any():
+            break
+        i = np.flatnonzero(remaining)[np.argmax(power[remaining])]
+        if min_zscore is not None and z[i] < min_zscore:
+            break
+        rows.append({"location": tuple(coords[i]), "power": power[i], "zscore": z[i]})
+        remaining &= np.linalg.norm(coords - coords[i], axis=1) > min_separation
+    return pd.DataFrame(rows, columns=["location", "power", "zscore"])
+
+
+def null_max_power(
+    signals,
+    search_map,
+    n_null=50,
+    random_state=None,
+    **msrp_kwargs,
+):
+    """Null distribution of the SRP map maximum from decohered signals
+
+    Each receiver's signal is circularly shifted by a random amount (at least 10% of
+    the signal length), which preserves each channel's spectrum and noise but destroys
+    inter-channel coherence. The maximum SRP of the resulting maps estimates how large
+    a spurious peak can be by chance for this array, grid, band and filter.
+
+    Args:
+        signals, search_map: as for `compute_msrp`
+        n_null: number of shuffles
+        random_state: int seed or np.random.Generator
+        **msrp_kwargs: forwarded to `compute_msrp` (freq_low, freq_high, ...)
+
+    Returns:
+        np.ndarray of length n_null, the maximum SRP of each null map
+    """
+    rng = np.random.default_rng(random_state)
+    n = len(next(iter(signals.values())))
+    lo_shift = max(1, int(0.1 * n))
+    out = np.empty(n_null)
+    for k in range(n_null):
+        shifted = {
+            rid: np.roll(np.asarray(sig), int(rng.integers(lo_shift, n - lo_shift + 1)))
+            for rid, sig in signals.items()
+        }
+        out[k] = compute_msrp(shifted, search_map, **msrp_kwargs).max()
+    return out
 
 
 def localize(
@@ -428,9 +543,15 @@ def localize(
     freq_high=None,
     keep_maps=True,
     cc_filter="phat",
-    aggregation_fn=np.sum,
+    aggregation_fn="sum",
     convex_hull_margin=0,
     detrend=True,
+    normalize_pairs=False,
+    n_peaks=1,
+    min_separation=None,
+    min_zscore=None,
+    n_null=0,
+    random_state=None,
 ):
     """Localize a sound source using the M-SRP (modified steered-response power) algorithm.
 
@@ -450,26 +571,37 @@ def localize(
         keep_maps (bool): if True, the returned dict will include 'power_map' (the
             SRP Series) and 'search_map' (the SearchMap used). Default: True.
         cc_filter (str): filter passed to `opensoundscape.signal_processing.gcc`.
-        aggregation_fn (callable): function used to aggregate GCC magnitudes within
-            each grid cell (default: np.sum).
+        aggregation_fn: how GCC envelope values are aggregated within each grid cell;
+            "sum" / np.sum (default, original M-SRP), "mean" / np.mean, "pair_max",
+            or any callable. See `compute_msrp`.
         convex_hull_margin (float or None): if not None, filter the search grid to
             the convex hull of the provided receivers expanded by this margin (m).
             Pass None to disable convex-hull filtering.
         detrend (bool): if True, subtract the mean from each input signal before
             computing GCC. Default: True.
+        normalize_pairs (bool): z-score each receiver pair's GCC envelope against its own
+            noise floor before aggregating (see `normalize_envelopes`). Default: False.
+        n_peaks (int): number of well-separated peaks to extract from the power map
+            (see `find_peaks`). The first is always the global maximum. Default: 1.
+        min_separation: minimum distance (m) between extracted peaks; see `find_peaks`
+        min_zscore: discard extracted peaks with map-level robust z-score below this
+        n_null (int): if > 0, build a null distribution of the map maximum from
+            `n_null` decohered (randomly circularly shifted) copies of the signals and
+            report for each peak the p-value of its power against it. Default: 0 (off).
+        random_state: seed for the null distribution
 
     Returns:
         dict: with keys:
             - 'location': grid-point tuple at which SRP is maximum (e.g. (x, y) or (x, y, z))
             - 'max_power': scalar maximum SRP value
+            - 'peaks': pd.DataFrame of up to n_peaks peaks (cols 'location', 'power',
+                'zscore', and 'p_value' if n_null>0), most powerful first
             - 'power_map' (optional): pd.Series of SRP indexed by grid-point tuples
             - 'search_map' (optional): the SearchMap object used for localization
 
     Author: Sam Lapp (Python implementation); Richard Hedley (R implementation); Tim Huang (original
     Matlab implementation);
     """
-    import time
-
     # detrend, subtracting dc offset # TODO do we want/need this?
     if detrend:
         signals = {
@@ -491,23 +623,33 @@ def localize(
         search_map._make_time_intervals()
 
     # Run MSRP
-    power_map = compute_msrp(
-        signals=signals,
-        search_map=search_map,
+    msrp_kwargs = dict(
         freq_low=freq_low,
         freq_high=freq_high,
         cc_filter=cc_filter,
         aggregation_fn=aggregation_fn,
+        normalize_pairs=normalize_pairs,
     )
+    power_map = compute_msrp(signals=signals, search_map=search_map, **msrp_kwargs)
 
-    # elapsed = time.time() - locstarttime
-    # print(f"Localized detection in {elapsed:.1f} seconds.")
-
-    # Extract global maximum location
+    # Extract global maximum location, and (optionally) additional peaks
     location = power_map.idxmax()
+    peaks = find_peaks(
+        power_map,
+        n_peaks=n_peaks,
+        min_separation=min_separation,
+        min_zscore=min_zscore,
+    )
+    if n_null > 0:
+        null = null_max_power(
+            signals, search_map, n_null=n_null, random_state=random_state, **msrp_kwargs
+        )
+        peaks["p_value"] = [
+            (1 + np.sum(null >= pw)) / (1 + len(null)) for pw in peaks["power"]
+        ]
 
     # Build output dictionary
-    out = {"location": location, "max_power": np.max(power_map)}
+    out = {"location": location, "max_power": np.max(power_map), "peaks": peaks}
 
     if keep_maps:
         out["power_map"] = power_map
