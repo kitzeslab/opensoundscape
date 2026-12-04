@@ -24,7 +24,7 @@ from tqdm.autonotebook import tqdm
 
 import opensoundscape
 from opensoundscape.ml import cnn_architectures
-from opensoundscape.ml.utils import (
+from opensoundscape.ml._utils import (
     apply_activation_layer,
     check_labels,
     _version_mismatch_warn,
@@ -34,10 +34,10 @@ from opensoundscape.preprocess.preprocessors import (
     SpectrogramPreprocessor,
     preprocessor_from_dict,
 )
-from opensoundscape.preprocess import io
+from opensoundscape.preprocess import _io as io
 from opensoundscape.ml.datasets import AudioFileDataset
 from opensoundscape.ml.dataloaders import collate_audio_samples
-from opensoundscape.logging import wandb_table
+from opensoundscape._logging import wandb_table
 from opensoundscape.ml import shallow_classifier
 from opensoundscape.ml.cam import CAM
 import torch
@@ -50,9 +50,9 @@ from torchmetrics.classification import (
 from tqdm.autonotebook import tqdm
 
 import opensoundscape
-from opensoundscape.logging import wandb_table
+from opensoundscape._logging import wandb_table
 from opensoundscape.ml import cnn_architectures, shallow_classifier
-from opensoundscape.ml.base_model import BaseModule
+from opensoundscape.ml._base_model import BaseModule
 from opensoundscape.ml.cam import CAM
 from opensoundscape.ml.dataloaders import collate_audio_samples
 from opensoundscape.ml.datasets import AudioFileDataset
@@ -61,13 +61,13 @@ from opensoundscape.ml.loss import (
     CrossEntropyLoss_hot,
     ResampleLoss,
 )
-from opensoundscape.ml.utils import (
+from opensoundscape.ml._utils import (
     _version_mismatch_warn,
     _warn_output_size,
     apply_activation_layer,
     check_labels,
 )
-from opensoundscape.preprocess import io
+from opensoundscape.preprocess import _io as io
 from opensoundscape.preprocess.preprocessors import (
     SpectrogramPreprocessor,
     preprocessor_from_dict,
@@ -978,7 +978,7 @@ class SpectrogramClassifier(SpectrogramModule):
 
         Example:
         ```
-        from opensoundscappe.preprocess.utils import show_tensor_grid
+        from opensoundscape.preprocess.utils import show_tensor_grid
         samples = generate_samples(['/path/file1.wav','/path/file2.wav'])
         tensors = [s.data for s in samples]
         show_tensor_grid(tensors,columns=3)
@@ -2195,10 +2195,12 @@ class SpectrogramClassifier(SpectrogramModule):
 
         Example:
         ```python
+        import opensoundscape as opso
+        from opensoundscape.utils import make_clip_df
         m=opso.CNN('resnet18',[0,1],1,32000)
         # m.device='cpu' # optionally set a specific device
         m.network.to(m.device)
-        samples = opso.utils.make_clip_df([opso.birds_path]*10,clip_duration=1)
+        samples = make_clip_df([opso.birds_path]*10,clip_duration=1)
         results_dict = m.profile(samples,batch_size=32,num_workers=0)
         ```
         """
@@ -2722,7 +2724,8 @@ class SpectrogramClassifier(SpectrogramModule):
 
         Exporting an EfficientNet model to ONNX format:
         ```python
-        from opensoundscape import CNN, preprocessors
+        from opensoundscape import CNN
+        from opensoundscape.preprocess import preprocessors
 
         model = CNN(
             architecture="efficientnet_b0",
@@ -2771,7 +2774,8 @@ class SpectrogramClassifier(SpectrogramModule):
         Example 2: Exporting a model with customized preprocessing transforms
 
         ```python
-        from opensoundscape import CNN, preprocessors
+        from opensoundscape import CNN
+        from opensoundscape.preprocess import preprocessors
 
         model = CNN(
             architecture="efficientnet_b0",
@@ -2795,7 +2799,8 @@ class SpectrogramClassifier(SpectrogramModule):
 
         ```python
         import torchaudio
-        from opensoundscape import CNN, preprocessors
+        from opensoundscape import CNN
+        from opensoundscape.preprocess import preprocessors
         model = CNN("resnet18", classes=[0], sample_duration=5, sample_rate=32000)
         # custom list of torchaudio and torchvision transforms
         my_transforms = [

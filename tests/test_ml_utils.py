@@ -4,8 +4,8 @@ import pandas as pd
 import pytz
 import datetime
 
-from opensoundscape.ml import utils as ml_utils
-from opensoundscape import AudioSample
+from opensoundscape.ml import _utils as ml_utils
+from opensoundscape.sample import AudioSample
 import torch
 
 

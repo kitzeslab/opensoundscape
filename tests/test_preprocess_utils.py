@@ -1,4 +1,4 @@
-from opensoundscape.preprocess import utils
+from opensoundscape.preprocess import utils, _utils
 import pytest
 import torch
 import inspect
@@ -9,7 +9,7 @@ def test_get_args():
     here it is tested on another function in this module"""
     import inspect  # used by get_args
 
-    args = utils.get_args(utils.show_tensor)
+    args = _utils.get_args(utils.show_tensor)
     expected_args = {
         "tensor": inspect._empty,
         "channel": None,
@@ -23,7 +23,7 @@ def test_get_args():
 
 
 def test_get_reqd_args():
-    args = utils.get_reqd_args(utils.show_tensor)
+    args = _utils.get_reqd_args(utils.show_tensor)
     assert args == ["tensor"]
 
 

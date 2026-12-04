@@ -2106,7 +2106,8 @@ def test_similarity_search_hoplite_db_returns_compiled_results(monkeypatch):
 
 @onnx_deps
 def test_save_onnx(onnx_save_path, test_sample_tuple):
-    from opensoundscape import CNN, preprocessors
+    from opensoundscape import CNN
+    from opensoundscape.preprocess import preprocessors
 
     model = CNN(
         architecture="efficientnet_b0",
@@ -2176,7 +2177,8 @@ def test_save_onnx(onnx_save_path, test_sample_tuple):
 
     # Example 3: Writing a custom list of preprocessing transforms
     import torchaudio
-    from opensoundscape import CNN, preprocessors
+    from opensoundscape import CNN
+    from opensoundscape.preprocess import preprocessors
 
     model = CNN(
         "resnet18", classes=[0], sample_duration=5, arch_weights=None, sample_rate=32000

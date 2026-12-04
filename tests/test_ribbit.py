@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from opensoundscape.audio import Audio
 from opensoundscape.spectrogram import Spectrogram
-from opensoundscape import ribbit
+from opensoundscape import signal_processing as ribbit
 import pytest
 import numpy as np
 import pandas as pd

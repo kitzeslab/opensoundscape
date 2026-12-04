@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import pytest
 
-from opensoundscape.ml.base_model import BaseModule
+from opensoundscape.ml._base_model import BaseModule
 from opensoundscape.preprocess.preprocessors import BasePreprocessor
 from opensoundscape.ml.dataloaders import SafeAudioDataloader
 

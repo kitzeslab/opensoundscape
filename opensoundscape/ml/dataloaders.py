@@ -3,7 +3,8 @@ import numpy as np
 import pandas as pd
 import warnings
 
-from opensoundscape.ml.safe_dataset import SafeDataset
+from opensoundscape.ml._safe_dataset import SafeDataset
+from opensoundscape.ml._utils import _set_sharing_strategy
 from opensoundscape.ml.datasets import AudioFileDataset, AudioFileDataset
 from opensoundscape.annotations import CategoricalLabels
 from opensoundscape.utils import identity
@@ -135,6 +136,7 @@ class SafeAudioDataloader(torch.utils.data.DataLoader):
             dataset, invalid_sample_behavior=invalid_sample_behavior
         )
 
+        _set_sharing_strategy()
         # initialize the pytorch.utils.data.DataLoader
         super().__init__(
             dataset=safe_dataset,

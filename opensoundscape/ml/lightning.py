@@ -8,9 +8,9 @@ import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
 
 from opensoundscape.ml.dataloaders import collate_audio_samples
-from opensoundscape.ml.utils import apply_activation_layer, check_labels
+from opensoundscape.ml._utils import apply_activation_layer, check_labels
 from opensoundscape.ml.datasets import AudioFileDataset
-from opensoundscape.logging import wandb_table
+from opensoundscape._logging import wandb_table
 from opensoundscape.ml.cnn import SpectrogramModule
 
 

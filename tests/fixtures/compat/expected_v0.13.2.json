@@ -1,0 +1,36 @@
+{
+  "classes": [
+    "a",
+    "b"
+  ],
+  "pipeline_keys": [
+    "load_audio",
+    "random_trim_audio",
+    "trim_audio",
+    "adaptive_random_gain",
+    "overlay",
+    "adaptive_random_noise",
+    "random_wrap",
+    "time_mask",
+    "to_spec",
+    "bandpass",
+    "to_tensor",
+    "frequency_mask",
+    "rescale"
+  ],
+  "pipeline_classes": [
+    "opensoundscape.preprocess.actions.AudioClipLoader",
+    "opensoundscape.preprocess.actions.AudioTrim",
+    "opensoundscape.preprocess.actions.AudioTrim",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.overlay.Overlay",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.actions.SpectrogramToTensor",
+    "opensoundscape.preprocess.actions.Action",
+    "opensoundscape.preprocess.actions.Action"
+  ]
+}

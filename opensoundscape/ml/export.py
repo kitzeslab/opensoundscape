@@ -83,7 +83,8 @@ def to_onnx_program(
 
     Example:
     ```python
-    from opensoundscape import Audio, Spectrogram, CNN, BoxedAnnotations, preprocessors
+    from opensoundscape import Audio, Spectrogram, CNN, BoxedAnnotations
+    from opensoundscape.preprocess import preprocessors
 
     model = CNN(
         architecture="efficientnet_b0",

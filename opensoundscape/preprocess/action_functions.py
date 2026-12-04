@@ -11,7 +11,8 @@ import torchvision
 import numpy as np
 
 from opensoundscape.audio import Audio, mix, concat
-from opensoundscape.preprocess import tensor_augment, io
+from opensoundscape.preprocess import tensor_augment
+from opensoundscape.preprocess import _io as io
 
 ACTION_FN_DICT = dict()
 

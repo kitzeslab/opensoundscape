@@ -51,14 +51,6 @@ opensoundscape.metrics module
    :undoc-members:
    :show-inheritance:
 
-opensoundscape.ribbit module
-----------------------------
-
-.. automodule:: opensoundscape.ribbit
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 opensoundscape.sample module
 ----------------------------
 

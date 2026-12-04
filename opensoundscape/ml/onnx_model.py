@@ -221,7 +221,8 @@ class ONNXModel(SpectrogramClassifier):
 
         Example usage:
         ```python
-        from opensoundscape import CNN, preprocessors, ONNXModel
+        from opensoundscape import CNN, ONNXModel
+        from opensoundscape.preprocess import preprocessors
         model = CNN(
             architecture="efficientnet_b0",
             classes=[0, 1, 2, 3],

@@ -18,8 +18,8 @@ from opensoundscape.utils import linear_scale, min_max_scale
 class Spectrogram:
     """Class storing spectrogram values and metadata
 
-    Can be initialized directly from spectrogram, frequency, and time values or created from an
-    Audio object using the .from_audio() method.
+    use `.from_audio` to initialize from an Audio object. 
+    The init function expects the spectrogram values, frequencies, and times.
 
     Initializing with pattern Spectrogram(spectrogram,frequencies,times) expects the values passed
     to be the decibel-valued power spectrogram. To initialize from the linear-valued power

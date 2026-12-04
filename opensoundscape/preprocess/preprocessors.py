@@ -11,7 +11,8 @@ import yaml
 
 from opensoundscape import scipy_legacy_spectrogram
 from opensoundscape.audio import Audio
-from opensoundscape.preprocess import action_functions, actions, io, preprocessors
+from opensoundscape.preprocess import action_functions, actions, preprocessors
+from opensoundscape.preprocess import _io as io
 from opensoundscape.preprocess.actions import (
     ACTION_CLS_DICT,
     Action,
@@ -20,7 +21,8 @@ from opensoundscape.preprocess.actions import (
     SpectrogramToTensor,
 )
 from opensoundscape.preprocess.overlay import Overlay
-from opensoundscape.preprocess.utils import PreprocessingError, get_args
+from opensoundscape.preprocess.utils import PreprocessingError
+from opensoundscape.preprocess._utils import get_args
 from opensoundscape.sample import AudioSample
 from opensoundscape.spectrogram import Spectrogram
 
@@ -687,7 +689,7 @@ class TorchSpectrogramPreprocessor(BasePreprocessor):
         Initialize with a custom list of transforms:
         ```python
         import torchaudio
-        from opensoundscape import preprocessors
+        from opensoundscape.preprocess import preprocessors
         my_transforms = [
             torchaudio.transforms.Spectrogram(
                 n_fft=512,

@@ -3,7 +3,7 @@ import pandas as pd
 from opensoundscape.preprocess.preprocessors import SpectrogramPreprocessor
 from opensoundscape.ml.datasets import AudioFileDataset
 
-from opensoundscape.logging import wandb_table
+from opensoundscape._logging import wandb_table
 
 
 @pytest.fixture()

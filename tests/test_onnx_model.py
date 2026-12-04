@@ -252,7 +252,8 @@ def test_check_or_get_default_embedding_layer_invalid_name_raises(
     reason="onnxscript not installed",
 )
 def test_real_onnx_export_and_inference_roundtrip(tmp_path):
-    from opensoundscape import CNN, preprocessors
+    from opensoundscape import CNN
+    from opensoundscape.preprocess import preprocessors
 
     onnx_path = tmp_path / "roundtrip.onnx"
 
@@ -287,7 +288,8 @@ def test_real_onnx_export_and_inference_roundtrip(tmp_path):
 
 
 def test_from_spectrogram_classifier_similar_values():
-    from opensoundscape import CNN, preprocessors, ONNXModel
+    from opensoundscape import CNN, ONNXModel
+    from opensoundscape.preprocess import preprocessors
     import onnxruntime
     import numpy as np
     import opensoundscape as opso

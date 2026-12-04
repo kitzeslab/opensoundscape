@@ -28,12 +28,12 @@ import torchvision
 import pandas as pd
 import copy
 
-from opensoundscape.preprocess.utils import get_args, get_reqd_args
+from opensoundscape.preprocess._utils import get_args, get_reqd_args
 from opensoundscape.preprocess.action_functions import (
     ACTION_FN_DICT,
     register_action_fn,
 )
-from opensoundscape.preprocess import io
+from opensoundscape.preprocess import _io as io
 from opensoundscape.spectrogram import Spectrogram, MelSpectrogram
 from opensoundscape.audio import Audio
 from opensoundscape import scipy_legacy_spectrogram
