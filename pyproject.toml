@@ -31,12 +31,12 @@ dependencies = [
   "Deprecated>=1.2.13,<2",
   "soundfile>=0.13.1",
   "wandb>=0.17.0",
-  "pillow>=12.2.0",
+  "pillow>=12.3.0",
   "joblib>=1.2.0",
   "aru-metadata-parser>=1.0.0",
   "tqdm>=4.67.3",
   "noisereduce>=3.0.2",
-  "lightning>=2.2.5",
+  "lightning>=2.6.6",
   "scipy>=1.15",
   "llvmlite>=0.44.0",
   "ipython>=7.34.0",
@@ -46,7 +46,7 @@ dependencies = [
 [project.optional-dependencies]
 viz = ["ipywidgets>=8.1.8", "plotly>=6.6.0"]
 tensorflow = ["tensorflow==2.20.0", "tensorflow-hub>=0.14.0", "keras>=3.12.0"]
-onnx = ["onnx>=1.19.1", "onnxruntime>=1.23.2", "onnxscript>=0.5.4"]
+onnx = ["onnx>=1.22.0", "onnxruntime>=1.23.2", "onnxscript>=0.5.4"]
 hoplite = ["perch-hoplite>=1.0.1"]
 grad-cam = ["grad-cam>=1.5.0"]
 all = [
@@ -54,7 +54,7 @@ all = [
   "plotly>=6.6.0",
   "tensorflow==2.20.0",
   "tensorflow-hub>=0.14.0",
-  "onnx>=1.19.1",
+  "onnx>=1.22.0",
   "onnxruntime>=1.23.2",
   "onnxscript>=0.5.4",
   "perch-hoplite>=1.0.1",
@@ -72,7 +72,7 @@ build_docs = "opensoundscape.console:build_docs"
 [dependency-groups]
 dev = [
   "ipykernel>=5.2.0",
-  "jupyterlab>=4.5.9",
+  "jupyterlab>=4.5.10",
   "black~=24.3",
   "pre-commit>=1.18",
   "sphinx>=7.2.6",
@@ -84,7 +84,7 @@ dev = [
   "docutils>=0.20",
   "sphinx-copybutton>=0.5.2",
   "crowsetta>=5.0.2",
-  "onnx>=1.19.1",
+  "onnx>=1.22.0",
   "onnxruntime>=1.23.2",
   "onnxscript>=0.5.4",
   "perch-hoplite>=1.0.1",
