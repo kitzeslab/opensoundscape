@@ -33,3 +33,7 @@ docs/tutorials/Perch2SongSpace/
 # uv
 .venv/
 dist/
+docs/tutorials/.cache/
+docs/tutorials/powdermill_annotated
+docs/tutorials/localization_files
+docs/tutorials/sample_audio
