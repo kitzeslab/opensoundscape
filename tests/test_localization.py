@@ -665,7 +665,7 @@ def test_cc_threshold_mask_receivers(LOCA_2021_aru_coords, LOCA_2021_detections)
         detections=LOCA_2021_detections,
         min_n_receivers=4,
         max_receiver_dist=30,
-        localization_algorithm="gillette",
+        localization_algorithm="least_squares",  # gillette requires dim+2=5 receivers in 3D
         cc_filter="phat",
         cc_threshold=0.05,
         return_unlocalized=True,
@@ -843,3 +843,130 @@ def test_resample_audiomoth_file_with_pps(audiomoth_gps_files):
         Audio.from_file(audio_file), samples_timestamps, desired_sr=48000
     )
     assert len(resampled_audio.samples) == 48000 * 2
+
+
+C = 343.0
+MAX_ERR_M = 2.0  # ~60x the 3.4 cm range noise; worst observed 1.0 m (gillette 3D); wrong solutions are tens of m off
+ALGORITHMS = {
+    "gillette": localization_algorithms.gillette_localize,
+    "least_squares": localization_algorithms.least_squares_localize,
+    "soundfinder": localization_algorithms.soundfinder_localize,  # default args
+}
+
+
+def _random_array(rng, dim, n):
+    rec = rng.uniform(0, 100, (n, dim))
+    if dim == 3:
+        rec[:, 2] = rng.uniform(0, 50, n)  # not coplanar
+    return rec
+
+
+def _ring_array(rng, dim, n):
+    """well-conditioned array: receivers around a circle/sphere of radius 50 m"""
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False) + rng.uniform(0, 0.3)
+    if dim == 2:
+        rec = 50 * np.column_stack([np.cos(ang), np.sin(ang)])
+    else:
+        z = rng.uniform(-30, 30, n)
+        rho = np.sqrt(50**2 - z**2)
+        rec = np.column_stack([rho * np.cos(ang), rho * np.sin(ang), z])
+    return rec + rng.uniform(-3, 3, rec.shape)
+
+
+def _tdoas(receivers, source, reference, rng, c=C):
+    dist = np.linalg.norm(receivers - source, axis=1)
+    ref = {
+        "nearest": np.argmin(dist),
+        "farthest": np.argmax(dist),
+        "random": rng.integers(len(dist)),
+    }[reference]
+    return (dist - dist[ref]) / c  # reference receiver has TDOA exactly 0
+
+
+@pytest.mark.parametrize("algorithm", list(ALGORITHMS))
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("source_location", ["inside", "outside"])
+@pytest.mark.parametrize("reference", ["nearest", "farthest", "random"])
+@pytest.mark.parametrize("offset", [0.0, 5e5])  # local vs UTM-scale coordinates
+def test_exact_recovery(algorithm, dim, source_location, reference, offset):
+    """noise-free TDOAs: every algorithm should recover the source exactly,
+    for any reference receiver, receiver order, geometry, and coordinate offset"""
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec = _random_array(rng, dim, dim + 4)
+        if source_location == "inside":
+            src = rng.uniform(10, 90, dim)
+        else:  # outside the array's bounding box, within 1-2 array widths
+            src = rng.uniform(10, 90, dim)
+            src[0] = 50 + rng.choice([-1, 1]) * rng.uniform(75, 150)
+        t = _tdoas(rec, src, reference, rng)
+        order = rng.permutation(len(rec))  # reference receiver not always first
+        est = ALGORITHMS[algorithm](rec[order] + offset, t[order], C)
+        assert np.linalg.norm(est - (src + offset)) < 1e-3
+
+
+@pytest.mark.parametrize("algorithm", list(ALGORITHMS))
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("reference", ["nearest", "farthest", "random"])
+def test_noisy_error_bounded_by_noise(algorithm, dim, reference):
+    """well-conditioned array, source inside, small timing noise (3.4 cm of range):
+    error should scale with the noise; no trial should land on a wrong solution"""
+    rng = np.random.default_rng(1)
+    for _ in range(50):
+        rec = _ring_array(rng, dim, dim + 5)
+        src = rng.uniform(-25, 25, dim)
+        t = _tdoas(rec, src, reference, rng)
+        ref = np.argmin(np.abs(t))
+        noise = rng.normal(0, 1e-4, len(t))
+        noise[ref] = 0
+        est = ALGORITHMS[algorithm](rec, t + noise, C)
+        assert np.linalg.norm(est - src) < MAX_ERR_M
+
+
+# --- minimum number of receivers (dim+1) ---
+# With exactly dim+1 receivers the TDOA equations generally have two valid
+# solutions, so the true source location is not uniquely recoverable. We therefore
+# check that algorithms return a solution consistent with the TDOAs, rather than
+# that they recover the true source.
+
+
+def _dim_plus_one_case(rng, dim):
+    rec = _random_array(rng, dim, dim + 1)
+    src = rng.uniform(10, 90, dim)  # source inside the array
+    return rec, src, _tdoas(rec, src, "random", rng)
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_gillette_requires_dim_plus_2_receivers(dim):
+    """gillette is underdetermined with dim+1 receivers: raise (direct call)
+    or warn and return None (via localize())"""
+    rec, _, t = _dim_plus_one_case(np.random.default_rng(0), dim)
+    with pytest.raises(ValueError):
+        localization_algorithms.gillette_localize(rec, t, C)
+    with pytest.warns(UserWarning):
+        est = localization_algorithms.localize(rec, t, "gillette", C)
+    assert est is None
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_least_squares_dim_plus_1_receivers_fits_tdoas(dim):
+    """with dim+1 receivers, least_squares should return a location whose
+    predicted TDOAs match the observed TDOAs (it may be the mirror solution)"""
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec, _, t = _dim_plus_one_case(rng, dim)
+        est = localization_algorithms.localize(rec, t, "least_squares", C)
+        d = np.linalg.norm(rec - est, axis=1)
+        ref = np.argmin(np.abs(t))
+        assert np.max(np.abs((d - d[ref]) / C - t)) * C < 1e-3  # within 1 mm
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_soundfinder_dim_plus_1_receivers_returns_location(dim):
+    """soundfinder is supported with dim+1 receivers: it should return a finite
+    location of the right shape (which of the two solutions it returns is not tested)"""
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec, _, t = _dim_plus_one_case(rng, dim)
+        est = np.asarray(localization_algorithms.localize(rec, t, "soundfinder", C))
+        assert est.shape == (dim,) and np.all(np.isfinite(est))
