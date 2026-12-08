@@ -1,6 +1,6 @@
 [project]
 name = "opensoundscape"
-version = "0.13.2"
+version = "0.13.3"
 description = "Open source, scalable acoustic data analysis for ecology and conservation"
 readme = "README.md"
 license = "MIT"
