@@ -70,3 +70,80 @@ Build the documentation using `uv run sphinx-build docs docs/_build`
 ### Building a distribution
 
 Build the source distribution and wheel with `uv build`; the results are written to `dist/`.
+
+## Release protocol
+
+Releases are made by maintainers. Releases are built from `master`, which is protected: changes reach it only through an approved pull request from `develop`. Throughout, `X.Y.Z` stands for the new version number.
+
+### Before the release (on `develop`)
+
+If an error appears at any point before the final `dist/` files are created, fix it in `develop` and restart from the step that failed (or from the top, if the fix was substantial).
+
+1. **Update version numbers.** Update every reference to the version/tag throughout the repository (e.g. `version` in `pyproject.toml` and `release` in `docs/conf.py`) and push to GitHub. Search the whole project (VS Code: Cmd+Shift+F) rather than using find/replace-all: `uv.lock` contains version numbers of other packages that must not be changed.
+2. **Update the lock file.** Run `uv lock` (use `uv lock --upgrade` to also refresh dependency versions), then `uv sync --extra all` to confirm that the environment installs from the lock file. Commit the updated `uv.lock`.
+4. **Update authors and citation.** Update the author list and copyright in `docs/conf.py` and `pyproject.toml`, and the suggested citation in `README.md`.
+5. **Update the changelog.** Make sure `CHANGELOG.md` describes the release.
+6. **Re-run the tutorial notebooks.** On `develop`, run all notebooks in `docs/tutorials` and fix any errors (you may need to pull from the `docs` branch). Commit and push the notebooks.
+7. **Check the documentation.**
+   * Regenerate the automatic API documentation: delete any files in `docs/source`, then from the repository root run `uv run sphinx-apidoc -o docs/source opensoundscape -T` to generate an `.rst` file for each module. These are included through the toctree in `index.rst` (`source/opensoundscape`). Remove the top-level header "opensoundscape package" from `opensoundscape.rst`, since it adds unnecessary nesting.
+   * Build locally: `uv run python -m sphinx -T -b html -d _build/doctrees -D language=en docs docs/_build/html`
+   * Check the Read the Docs build of the `develop` docs (you may need to sign in and trigger the build manually). Check that both the Tutorials and the API pages look right.
+   * Open the build page, choose "view raw", and search for "exception": the docs can build and pass even when errors occurred.
+   * If you see "No module named x" errors, add the missing packages to the `autodoc_mock_imports` list in `docs/conf.py` and rebuild.
+   * If you changed the URL of any page, add a redirect: log into the kitzeslab Read the Docs account and go to OpenSoundscape > Admin > Redirects, then add a Page Redirect. For example, if the tutorial `docs/tutorials/old_tutorial.ipynb` was renamed to `new_tutorial.ipynb`, redirect `/tutorials/old_tutorial.html` to `/tutorials/new_tutorial.html` (note the `.html`, not `.ipynb`, extension).
+8. **Check that the package builds.** Delete any old files in `dist/`, then run `uv build`. This creates a source distribution (`.tar.gz`) and a wheel (`.whl`) in `dist/`; check that both are named with the correct version.
+9. **Optional: run the tests against the built wheel.** In a fresh environment, install the wheel and run the tests, e.g.
+   ```bash
+   uv venv /tmp/opso_test_env --python 3.10   # or another supported version
+   source /tmp/opso_test_env/bin/activate
+   uv pip install dist/opensoundscape-X.Y.Z-py3-none-any.whl pytest
+   pytest
+   deactivate
+   ```
+   Delete the test environment when done.
+
+### Release part 1: merge `develop` into `master`
+
+1. Create a pull request from `develop` into `master`.
+2. Wait for the docs build and CI to pass on the pull request.
+3. Request review from another team member. `master` is protected, so the PR cannot be merged without approval.
+4. Second team member: review and, if ready, approve the pull request.
+5. First team member: merge `develop` into `master`.
+6. Wait for the docs build and CI to pass on `master`.
+
+### Create the final distribution files
+
+On your local machine, check out `master`, pull the changes, and repeat steps 7 and (optionally) 8 above on `master`. If all goes well, the resulting files in `dist/` are the final files to publish.
+
+### Release part 2: tag and publish
+
+1. When you are sure the package is ready, create a GitHub release with the tag `X.Y.Z` (binaries do not need to be attached).
+2. Make sure that only the two files for this version are in `dist/`.
+3. Publish to PyPI: `uv publish --token <your token>` (or set `UV_PUBLISH_TOKEN`). Alternatively, use twine: `python -m twine upload --repository opensoundscape dist/*`. If twine raises a `KeyError`, make sure you are using the twine installed in your active environment, update `pkginfo`, and if it is still broken try `twine==6.0.1`.
+
+### Clean-up
+
+Merge `master` into `develop`, so that `develop` is not listed as being "one commit behind" `master`. As long as nobody committed to `master` directly, the two branches are identical except for the merge commit from the PR.
+
+### First-time PyPI setup
+
+Each maintainer only needs to do this once.
+
+1. Log into the project-managing account on PyPI and create an API token. Name it after yourself and set its scope to just "Project: opensoundscape".
+2. To publish with `uv`, pass the token with `--token` or the `UV_PUBLISH_TOKEN` environment variable. To publish with twine, install it (e.g. `uv tool install twine`) and add the following to `~/.pypirc`:
+
+```
+[distutils]
+  index-servers =
+    pypi
+    opensoundscape
+
+[pypi]
+  username = __token__
+  password = <PUT YOUR TOKEN HERE>
+
+[opensoundscape]
+  repository = https://upload.pypi.org/legacy/
+  username = __token__
+  password = <PUT YOUR TOKEN HERE>
+```
