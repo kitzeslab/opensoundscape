@@ -116,8 +116,12 @@ def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
     """
     Use a least squares optimizer to perform TDOA localization on a sound event, based on a set of TDOA times and receiver locations.
 
-    The initial guess for the source location is the Gillette algorithm solution,
-    if there are at least ndim + 2 receivers, otherwise a centroid of the receivers is used as the initial guess.
+    The initial guess for the source location is the lower TDOA residual of two choices:
+    - the Gillette algorithm solution, computed if there are at least ndim + 2 receivers
+    - the centroid of the receivers
+
+    Performs localization in 2d if the receiver locations are 2-dimensional,
+    and in 3d if the receiver locations are 3-dimensional.
 
     Args:
         receiver_locations: a list of [x,y,z] locations for each receiver
@@ -126,7 +130,7 @@ def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
             Whichever receiver has TDOA~0 is considered the reference receiver.
         speed_of_sound: speed of sound in m/s
     Returns:
-        The solution (x,y,z) in meters. In the same number of dimensions as the receiver locations.
+        The solution (x,y,(z)) in meters. In the same number of dimensions as the receiver locations.
     """
 
     # check that these delays are with reference to one receiver (the reference receiver).
@@ -161,15 +165,22 @@ def least_squares_localize(receiver_locations, arrival_times, speed_of_sound):
         # which makes it stop early, far from the solution
         return (np.array(predicted_tdoas) - ordered_tdoas) * speed_of_sound
 
-    # initial guess: closed-form Gillette solution if it is well-determined
-    # (needs at least dim+2 receivers); otherwise the receiver centroid
+    # initial guess: take the better option (based on calculated residuals) of
+    # (a) centroid of receivers or
+    # (b) closed-form Gillette solution if it is well-determined
+    # (needs at least dim+2 receivers)
     n_receivers, dim = ordered_receivers.shape
+    centroid = np.mean(ordered_receivers, axis=0)
+    candidates = [centroid]
     if n_receivers >= dim + 2:
-        x0 = gillette_localize(ordered_receivers, ordered_tdoas, speed_of_sound)
-    else:
-        x0 = np.mean(ordered_receivers, axis=0)
-    if not np.all(np.isfinite(x0)):
-        x0 = np.mean(ordered_receivers, axis=0)
+        candidates.append(
+            gillette_localize(ordered_receivers, ordered_tdoas, speed_of_sound)
+        )
+    # remove nan candidates from the list
+    candidates = [c for c in candidates if np.all(np.isfinite(c))]
+    x0 = min(
+        candidates, key=lambda c: np.sum(fun(c, ordered_receivers, ordered_tdoas) ** 2)
+    )
 
     # run the optimization
     res = least_squares(fun, x0, args=(ordered_receivers, ordered_tdoas))
@@ -407,10 +418,21 @@ def gillette_localize(receiver_locations, arrival_times, speed_of_sound):
     # reference receiver is (meters); positive when the sound arrives later
     range_diffs = tdoas[1:] * speed_of_sound
 
-    # Solve A u = w for u = [x, y, (z,) R], where R is the (unused) source-to-reference
-    # distance. Each row m comes from:
-    #   (x0 - xm)·x - R*d_m0 = 1/2 (d_m0^2 - |xm|^2 + |x0|^2)
+    # Gillette and Silverman define a linear, closed-form solution to the TDOA source localization problem
+    # in which the source-to-ref distance R=|x - x0| is unknown;
+    # the range difference between receivers and the reference receiver d_m0 is known
+    # from the time-difference-of-arrival: d_m0 = c * (t_m - t_0)
+    # and the source position s is unknown.
+    # For each receiver m, the distance to the source is:
+    # [travel distance from source to reference] + [difference in travel distance to receiver m vs reference]
+    # | x - x_m | = R + d_m0
+    # The linearlization squares both sides, substitutes for R^2, and rearrenges to :
+    # (x_0 - x_m)x - R d_m0 = 1/2 (dm0^2 - |x_m|^2 + |x_0|^2)
+    # stacking [ (x0 - xm) , -d_m0 ] for each receiver m into a matrix A,
+    # and the right-hand side into vector w, gives the linear system A u = w
+    # where u is the vector of unknowns x=[x, y, (z,) R].
     # The sign of the R column doesn't matter, since R is discarded.
+    # We can directly solve for the unknown vector u = [x, y, (z,) R].
     A = np.column_stack([ref_location - other_locations, range_diffs])
 
     sq_norm_ref = np.sum(ref_location**2)  # |x0|^2

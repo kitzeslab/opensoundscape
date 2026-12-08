@@ -19,7 +19,7 @@ This changelog begins after v0.13.2; for earlier changes, see the
   with earlier versions.
 - `localization_algorithms.least_squares_localize` often stopped early, far from the solution
   (up to ~58% of noise-free trials with the source outside the array), because the optimizer's
-  tolerances were applied to residuals measured in seconds. Residuals are now in meters.
+  tolerances were applied to residuals measured in seconds. We now pass the optimizer residual*speed_of_sound to avoid numerical underflow.
 - `localization_algorithms.lorentz_ip` now raises a `ValueError` for vectors of the wrong length,
   rather than returning the exception object.
 - Loading a saved model no longer downloads default torch weights unnecessarily.
