@@ -107,15 +107,20 @@ If an error appears at any point before the final `dist/` files are created, fix
 5. First team member: merge `develop` into `master`.
 6. Wait for the docs build and CI to pass on `master`.
 
-### Create the final distribution files
+### Build the final distribution files
 
-On your local machine, check out `master`, pull the changes, and repeat steps 7 and (optionally) 8 above on `master`. If all goes well, the resulting files in `dist/` are the final files to publish.
+On your local machine, check out `master`, pull the changes, remove any files in `dist/`, and run `uv build` to build the distribution files for this release. They should be named for the new version.
 
-### Release part 2: tag and publish
+### Tag and Release
 
 1. When you are sure the package is ready, create a GitHub release with the tag `X.Y.Z` (binaries do not need to be attached).
-2. Make sure that only the two files for this version are in `dist/`.
-3. Publish to PyPI: `uv publish --token <your token>` (or set `UV_PUBLISH_TOKEN`). Alternatively, use twine: `python -m twine upload --repository opensoundscape dist/*`. If twine raises a `KeyError`, make sure you are using the twine installed in your active environment, update `pkginfo`, and if it is still broken try `twine==6.0.1`.
+
+### Publish to PyPi
+
+1. Make sure that only the two files for this version are in `dist/`.
+2. Publish to PyPI: `uv publish --token <your token>` (or set `UV_PUBLISH_TOKEN` as an environment variable, then just run `uv publish`).   
+
+Alternatively, use twine: `python -m twine upload --repository opensoundscape dist/*`. If twine raises a `KeyError`, make sure you are using the twine installed in your active environment, update `pkginfo`, and if it is still broken try `twine==6.0.1`.
 
 ### Clean-up
 
@@ -126,7 +131,7 @@ Merge `master` into `develop`, so that `develop` is not listed as being "one com
 Each maintainer only needs to do this once.
 
 1. Log into the project-managing account on PyPI and create an API token. Name it after yourself and set its scope to just "Project: opensoundscape".
-2. To publish with `uv`, pass the token with `--token` or the `UV_PUBLISH_TOKEN` environment variable. To publish with twine, install it (e.g. `uv tool install twine`) and add the following to `~/.pypirc`:
+2. To publish with `uv`, pass the token with `--token` or the `UV_PUBLISH_TOKEN` environment variable (add it to your `~/.zshenv` or equivalent). To publish with twine, install it (e.g. `uv tool install twine`) and add the following to `~/.pypirc`:
 
 ```
 [distutils]
