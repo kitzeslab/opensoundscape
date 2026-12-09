@@ -3,7 +3,7 @@ Modified Steered Response Power Implementation
 """
 import torch
 import scipy.signal as sig
-from gcc import gcc
+from . import gcc
 
 def msrp_reduce(x, dim = 0, reduction = 'mean', keepdim = False):
     """
@@ -27,7 +27,7 @@ def msrp_reduce(x, dim = 0, reduction = 'mean', keepdim = False):
     return x
 
 
-class MSRPRecordings(torch.nn.Module):
+class MSRPCore(torch.nn.Module):
     """
     GPU-Accelerated Implementation of Modified Steered Response Power, using a sliding window over recordings
     to isolate events and help prevent masking of low-energy events
@@ -91,60 +91,71 @@ class MSRPRecordings(torch.nn.Module):
 
     @staticmethod
     @torch.no_grad()
-    def _calculate_pair_lags(recorder_array, point_grid, eps=1e-8):
+    def _calculate_pair_lags(recorder_array, point_grid, chunksize = None, eps=1e-8):
         """
         Calculate ranges of cross-correlation sums for recorder pair and grid point combination
 
         This is a slight variant on the original Cobos mSRP formula which always has full cell coverage
         (median 3% more than the cobos method)
         """
+        ## Compute constants
         G = point_grid.n_points
+        P = recorder_array.recorder_pairs.shape[0]
 
         sos = recorder_array.speed_of_sound # m/s
         fs = recorder_array.samplerate # 1/s
         r = point_grid.spacing
+        rho = 0.866*r # approx sqrt(3)/2
 
         grid = point_grid.grid # [G, 3]
         recorder_locs = recorder_array.recorder_locations # [N, 3]
         recorder_pairs = recorder_array.recorder_pairs # [P, 2]
 
-        ### compute bounds:
-        rec_i = torch.index_select(recorder_locs, 0, recorder_pairs[:, 0]) # [P, 3]
-        rec_j = torch.index_select(recorder_locs, 0, recorder_pairs[:, 1]) # [P, 3]
+        # set the idx dtype based on the lag range needed
+        max_lag = int(recorder_array.recorder_range * fs / sos)
+        idx_dtype = torch.int16 if 2 * max_lag < 2**15 else torch.int32
 
-        ## compute the lag at each cell
-        r_i = grid - rec_i[:, None, :] # [P, G, 3]
-        r_j = grid - rec_j[:, None, :] # [P, G, 3]
-        d_i = torch.linalg.norm(r_i, dim=-1) # [P, G]
-        d_j = torch.linalg.norm(r_j, dim=-1) # [P, G]
-        tau = (d_i - d_j) / sos # [P, G]
+        pair_i = recorder_pairs[:, 0] # [P]
+        pair_j = recorder_pairs[:, 1] # [P]
 
-        ## compute gradient at each cell
-        u_i = r_i / d_i[..., None]
-        u_j = r_j / d_j[..., None]
-        dtau = (u_i - u_j) / sos # [P, G, 3]
+        # resulting offsets
+        idxs_lo = torch.empty(P, G, dtype=idx_dtype, device=grid.device)
+        idxs_hi = torch.empty_like(idxs_lo)
 
-        ## compute linear approximation of span
-        h_lin = r/2 * dtau.abs().sum(dim = -1)
+        ### chunk the computation for memory
+        chunksize = G if chunksize is None else chunksize
+        for ch_idx in range(0, G, chunksize):
+            # get grid subset
+            ch_grid = grid[ch_idx:ch_idx+chunksize, :] # [C, 3]
 
-        ## compute curvature adjustment term
-        rho = 0.866*r # approx sqrt(3)/2
-        h_curv = (rho**2)/(2*sos) * (1/(d_i - rho).clamp_min(eps) + 1/(d_j - rho).clamp_min(eps))
+            # compute vectors and distances from grid cells to recorders
+            d_vec = ch_grid[None] - recorder_locs[:, None] # [N, C, 3]
+            d = torch.linalg.norm(d_vec, dim=-1).clamp_min(eps) # [N, C]
+            # per-recorder unit vectors
+            u = d_vec / d[..., None] # [N, C, 3]
 
-        h = h_lin + h_curv # [P, G]
+            # compute lags
+            tau = (d[pair_i] - d[pair_j]) / sos # [P, C]
 
-        ## compute buonded intervals
-        tau_lo = tau - h # [P, G]
-        tau_hi = tau + h # [P, G]
+            # build up h_lin (within h)
+            # h_lin = r/(2*sos) * ||dtau||_1
+            h = torch.zeros_like(tau) # [P, C]
+            for k in range(3): # element wise ||dtau||_1 to avoid making a [P, C, 3] matrix
+                u_k = u[..., k]
+                h += (u_k[pair_i] - u_k[pair_j]).abs()
+            h *= r / (2 * sos)
 
-        ## convert to indexes
-        idxs_lo = torch.floor(tau_lo * fs).to(torch.int32)
-        idxs_hi = torch.ceil(tau_hi * fs).to(torch.int32)
+            # add h_curv (curvature term)
+            curv_inv = 1 / (d - rho).clamp_min(eps)
+            h += rho**2/(2*sos) * (curv_inv[pair_i] + curv_inv[pair_j])
 
-        ## clamp to max recorder distance
-        max_lag = (recorder_array.recorder_range * fs / sos)//2
-        idxs_lo = torch.clamp(idxs_lo, -max_lag, max_lag)
-        idxs_hi = torch.clamp(idxs_hi, -max_lag, max_lag)
+            ## compute buonded intervals
+            tau_lo = tau - h # [P, C]
+            tau_hi = tau + h # [P, C]
+
+            ## convert to indexes
+            idxs_lo[..., ch_idx:ch_idx + chunksize] = torch.floor(tau_lo * fs).clamp(idxs_lo, -max_lag, max_lag).to(idx_dtype) # [P, C]
+            idxs_hi[..., ch_idx:ch_idx + chunksize] = torch.ceil(tau_hi * fs).clamp(idxs_lo, -max_lag, max_lag).to(idx_dtype) # [P, C]
 
         return idxs_lo, idxs_hi # [P, G], [P, G]
 
@@ -194,7 +205,7 @@ class MSRPRecordings(torch.nn.Module):
 
         ## compute recording GCCs:
         # we can get away with aliasing in the lags we don't use
-        max_lag = K//2
+        max_lag = K
         pair_ccs = gcc(
             x = x_recordings,
             y = y_recordings,
