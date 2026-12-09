@@ -30,7 +30,7 @@ For full API documentation and tutorials on how to use OpenSoundscape to work wi
 
 ## Contact & Citation
 
-OpenSoundcape is developed and maintained by the [Kitzes Lab](http://www.kitzeslab.org/) at the University of Pittsburgh. It is currently in active development. If you find a bug, please [submit an issue](https://github.com/kitzeslab/opensoundscape/issues) on the GitHub repository. If you have another question about OpenSoundscape, please use the (OpenSoundscape Discussions board)[https://github.com/kitzeslab/opensoundscape/discussions] or email Sam Lapp (`sam.lapp at pitt.edu`)
+OpenSoundscape is developed and maintained by the [Kitzes Lab](http://www.kitzeslab.org/) at the University of Pittsburgh. It is currently in active development. If you find a bug, please [submit an issue](https://github.com/kitzeslab/opensoundscape/issues) on the GitHub repository. If you have another question about OpenSoundscape, please use the [OpenSoundscape Discussions board](https://github.com/kitzeslab/opensoundscape/discussions) or email Sam Lapp (`sam.lapp at pitt.edu`)
 
 
 Suggested citation:
@@ -62,7 +62,7 @@ Details about installation are available on the OpenSoundscape documentation at 
 * For Windows users, we strongly recommend using WSL2 which facilitates happy coding
 * We support Python 3.10, 3.11, 3.12, and 3.13 (but current github runners only test on Python 3.13)
 * Most computer cluster users should follow the Linux installation instructions
-* For older Macs (Intel chip), use this workaround since newer PyTorch versions are not found by pip (replace `NAME` with the desired name of your enviornment):
+* For older Macs (Intel chip), use this workaround since newer PyTorch versions are not found by pip (replace `NAME` with the desired name of your environment):
 
 ```
 conda create -n NAME python=3.11
@@ -148,6 +148,8 @@ See the tutorial notebooks for examples of training and fine-tuning models from 
 
 ### Load a pre-trained CNN from a local file, and make predictions on long audio files
 ```python
+from glob import glob
+
 #get list of audio files
 files = glob('./dir/*.WAV')
 
@@ -165,7 +167,11 @@ from sklearn.model_selection import train_test_split
 
 # assume we have a list of raven annotation files and corresponding audio files
 # load the annotations into OpenSoundscape
-all_annotations = opso.BoxedAnnotations.from_raven_files(raven_file_paths,audio_file_paths)
+all_annotations = opso.BoxedAnnotations.from_raven_files(
+    raven_file_paths,
+    annotation_column='annotation',  # name of the Raven column containing labels
+    audio_files=audio_file_paths,
+)
 
 # pick classes to train the model on. These should occur in the annotated data
 class_list = ['IBWO','BLJA']
@@ -189,16 +195,16 @@ val_df = val.clip_labels(
 )
 
 # create a CNN and train on the labeled data
-model = CNN(architecture='resnet18', sample_duration=2, classes=class_list, sample_rate=32000)
+model = opso.CNN(architecture='resnet18', sample_duration=2, classes=class_list, sample_rate=32000)
 
 # train the model to recognize the classes of interest in audio data
-model.train(train_df, validation_df, steps=500, num_workers=8, batch_size=256)
+model.train(train_df, val_df, steps=500, num_workers=8, batch_size=256)
 
 # apply the model to new data
 model.predict(audio_files, batch_size=256)
 ```
 
-### Train a custom shallow classifier on BirdNET or Perch embeddings
+### Train a custom shallow classifier on BirdNET or Perch 2 embeddings
 
 Make sure you've installed the model zoo in your Python environment:
 
@@ -210,13 +216,13 @@ This snippet assumes you've organized your labeled data into two dataframes, for
 import bioacoustics_model_zoo as bmz
 
 # load a model from the model zoo
-model = bmz.BirdNET() #or bmz.Perch()
+model = bmz.BirdNET() #or bmz.Perch2()
 
 # define classes for your custom classifier
-model.change_classes(train_df.columns)
+model.change_classes(list(train_df.columns))
 
 # fit the trainable PyTorch classifier on your labels
-model.train(train_df,val_df,num_augmentation_variants=4,batch_size=64)
+model.train(train_df, val_df, n_augmentation_variants=4, embedding_batch_size=64)
 
 # run inference using your custom classifier on audio data
 model.predict(audio_files)
