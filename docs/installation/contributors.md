@@ -68,6 +68,7 @@ Notes:
 
 ### Contributing to documentation
 
+Documentation is built with sphinx and read the docs, and is hosted at opensoundscape.org. 
 Build the documentation using `uv run sphinx-build docs docs/_build`
 
 ### Building a distribution
@@ -82,19 +83,24 @@ Releases are made by maintainers. Releases are built from `master`, which is pro
 
 If an error appears at any point before the final `dist/` files are created, fix it in `develop` and restart from the step that failed (or from the top, if the fix was substantial).
 
-1. **Update version numbers.** Update every reference to the version/tag throughout the repository (e.g. `version` in `pyproject.toml` and `release` in `docs/conf.py`) and push to GitHub. Search the whole project (VS Code: Cmd+Shift+F) rather than using find/replace-all: `uv.lock` contains version numbers of other packages that must not be changed.
+1. **Update version numbers.** Run `python scripts/bump_version.py X.Y.Z` (add `--dry-run` to preview) and push to GitHub.
+
+> The version is defined in a single place, `__version__` in `opensoundscape/__init__.py`; `pyproject.toml` (via hatch) and `docs/conf.py` read it from there. The script sets `__version__` and also updates the pinned `opensoundscape==X.Y.Z` install line in the Colab cell of each tutorial notebook in `docs/tutorials/`. The pin is exact because otherwise pip can silently install an older release when the latest conflicts with the pinned dependencies. Do not use find/replace-all on the whole project: `uv.lock` contains version numbers of other packages that must not be changed. If you add a new place where the version is hardcoded, extend the script rather than editing it by hand.
+
 2. **Update the lock file.** Run `uv lock` (use `uv lock --upgrade` to also refresh dependency versions), then `uv sync --extra all` to confirm that the environment installs from the lock file. Commit the updated `uv.lock`.
-4. **Update authors and citation.** Update the author list and copyright in `docs/conf.py` and `pyproject.toml`, and the suggested citation in `README.md`.
-5. **Update the changelog.** Make sure `CHANGELOG.md` describes the release.
-6. **Re-run the tutorial notebooks.** On `develop`, `uv run scripts/run_tutorials.sh -u` runs all notebooks, reports any failures, and replaces the output cells with updated content for all notebooks that succeeded. Resolve any errors, then commit and push the notebooks.
-7. **Check the documentation.**
-   * Regenerate the automatic API documentation: delete any files in `docs/source`, then from the repository root run `uv run sphinx-apidoc -o docs/source opensoundscape -T` to generate an `.rst` file for each module. These are included through the toctree in `index.rst` (`source/opensoundscape`). Remove the top-level header "opensoundscape package" from `opensoundscape.rst`, since it adds unnecessary nesting.
-   * Build locally: `uv run python -m sphinx -T -b html -d _build/doctrees -D language=en docs docs/_build/html`
-   * Check the Read the Docs build of the `develop` docs (you may need to sign in and trigger the build manually). Check that both the Tutorials and the API pages look right.
-   * Open the build page, choose "view raw", and search for "exception": the docs can build and pass even when errors occurred.
-   * If you see "No module named x" errors, add the missing packages to the `autodoc_mock_imports` list in `docs/conf.py` and rebuild.
-   * If you changed the URL of any page, add a redirect: log into the kitzeslab Read the Docs account and go to OpenSoundscape > Admin > Redirects, then add a Page Redirect. For example, if the tutorial `docs/tutorials/old_tutorial.ipynb` was renamed to `new_tutorial.ipynb`, redirect `/tutorials/old_tutorial.html` to `/tutorials/new_tutorial.html` (note the `.html`, not `.ipynb`, extension).
-8. **Check that the package builds.** Delete any old files in `dist/`, then run `uv build`. This creates a source distribution (`.tar.gz`) and a wheel (`.whl`) in `dist/`; check that both are named with the correct version.
+3. **Update authors and citation.** Check the author list and copyright in `docs/conf.py` and `pyproject.toml`, and the suggested citation in `README.md`.
+4. **Update the changelog.** Make sure `CHANGELOG.md` describes the release.
+5. **Re-run the tutorial notebooks.** On `develop`, `uv run scripts/run_tutorials.sh -u` runs all notebooks, reports any failures, and replaces the output cells with updated content for all notebooks that succeeded. Alternatively, run via the github CI by manually triggering the workflow Action. Resolve any errors, then commit and push the notebooks.
+6. **Check the documentation.**
+
+- Regenerate the automatic API documentation: delete any files in `docs/source`, then from the repository root run `uv run sphinx-apidoc -o docs/source opensoundscape -T` to generate an `.rst` file for each module. These are included through the toctree in `index.rst` (`source/opensoundscape`). Remove the top-level header "opensoundscape package" from `opensoundscape.rst`, since it adds unnecessary nesting.
+- Build locally: `uv run python -m sphinx -T -b html -d _build/doctrees -D language=en docs docs/_build/html`
+- Check the Read the Docs build of the `develop` docs (you may need to sign in and trigger the build manually). Check that both the Tutorials and the API pages look right.
+- Open the build page, choose "view raw", and search for "exception": the docs can build and pass even when errors occurred.
+- If you see "No module named x" errors, add the missing packages to the `autodoc_mock_imports` list in `docs/conf.py` and rebuild.
+- If you changed the URL of any page, add a redirect: log into the kitzeslab Read the Docs account and go to OpenSoundscape > Admin > Redirects, then add a Page Redirect. For example, if the tutorial `docs/tutorials/old_tutorial.ipynb` was renamed to `new_tutorial.ipynb`, redirect `/tutorials/old_tutorial.html` to `/tutorials/new_tutorial.html` (note the `.html`, not `.ipynb`, extension).
+
+7. **Check that the package builds.** Delete any old files in `dist/`, then run `uv build`. This creates a source distribution (`.tar.gz`) and a wheel (`.whl`) in `dist/`; check that both are named with the correct version.
 
 ### Release part 1: merge `develop` into `master`
 

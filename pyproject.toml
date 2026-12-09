@@ -1,6 +1,6 @@
 [project]
 name = "opensoundscape"
-version = "0.13.3"
+dynamic = ["version"]
 description = "Open source, scalable acoustic data analysis for ecology and conservation"
 readme = "README.md"
 license = "MIT"
@@ -123,6 +123,9 @@ exclude = '''
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "opensoundscape/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["opensoundscape"]

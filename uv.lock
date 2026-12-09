@@ -4666,7 +4666,6 @@ wheels = [
 
 [[package]]
 name = "opensoundscape"
-version = "0.13.3"
 source = { editable = "." }
 dependencies = [
     { name = "aru-metadata-parser" },
@@ -4831,7 +4830,7 @@ requires-dist = [
     { name = "tqdm", specifier = ">=4.67.3" },
     { name = "wandb", specifier = ">=0.17.0" },
 ]
-provides-extras = ["viz", "tensorflow", "onnx", "hoplite", "grad-cam", "all"]
+provides-extras = ["all", "grad-cam", "hoplite", "onnx", "tensorflow", "viz"]
 
 [package.metadata.requires-dev]
 dev = [

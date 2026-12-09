@@ -23,7 +23,18 @@ copyright = "2024 Sam Lapp, Tessa Rhinehart, Louis Freeland-Haynes, Jatin Khilna
 author = "Sam Lapp, Tessa Rhinehart, Louis Freeland-Haynes, Jatin Khilnani, Alexandra Syunkova, Leonardo Viotti, Santiago Ruiz Guzman, Justin Kitzes"
 
 # The full version, including alpha/beta/rc tags
-release = "0.13.3"
+# single source of truth: opensoundscape/__init__.py (parsed, not imported, to avoid heavy deps)
+import re
+
+with open(
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..",
+        "opensoundscape",
+        "__init__.py",
+    )
+) as f:
+    release = re.search(r'__version__\s*=\s*"([^"]+)"', f.read()).group(1)
 
 
 # -- General configuration ---------------------------------------------------
