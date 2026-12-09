@@ -206,9 +206,7 @@ class BoxedAnnotations:
                 ), f"audio_files must be an iterable of string or pathlib.Path, or a single string or pathlib.Path. Got type: {type(audio_files)}"
 
         if audio_files is not None:
-            assert len(audio_files) == len(
-                raven_files
-            ), """
+            assert len(audio_files) == len(raven_files), """
             `audio_files` and `raven_files` lists must have one-to-one correspondence,
             but their lengths did not match.
             """
@@ -571,15 +569,13 @@ class BoxedAnnotations:
         # because these won't make it into any of the output files
         if audio_files is not None:
             if len(set(df["audio_file"].unique()) - set(audio_files)) > 0:
-                warnings.warn(
-                    """
+                warnings.warn("""
                     Some audio files in self.df['audio_file'] are not in `audio_files`.
                     Annotations from these files will not be saved to Raven files.
 
                     Consider passing `audio_files=ba.df['audio_file'].unique()` if 
                     you want to save an annotation file for each file in `.df`.
-                    """
-                )
+                    """)
 
         # make list of unique files, while retaining order
         # we will create one selection table for each file
@@ -591,15 +587,13 @@ class BoxedAnnotations:
         # written to one directory
         file_stems = set([Path(f).stem for f in unique_files])
         if len(file_stems) < len(unique_files):  # TODO write test for this exception
-            raise Exception(
-                """
+            raise Exception("""
                 File names were not unique! Some files in different folders have the same name.
                 This is not allowed since we plan to save each file's annotations to a
                 selection table with the same name in `save_dir`.  
 
                 Consider subsetting `.df` to avoid this issue. 
-                """
-            )
+                """)
 
         # save each file's annotations to a separate raven-formatted txt file
         for file in unique_files:
@@ -1130,14 +1124,12 @@ class BoxedAnnotations:
         # use self.audio_files as list of files to create clips for, unless user passed audio_files
         if audio_files is None:
             if self.audio_files is None:
-                raise ValueError(
-                    """
+                raise ValueError("""
                     self.audio_files cannot be None. 
                     This function uses self.audio_files to determine what files to
                     create clips for. If you want to create clips for all files in
                     self.df, pass `audio_files=self.df['audio_file'].unique()` 
-                    """
-                )
+                    """)
             else:
                 audio_files = self.audio_files
 
