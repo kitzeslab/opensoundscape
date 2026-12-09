@@ -20,8 +20,18 @@ Once you have WSL, follow these steps to get an Ubuntu shell on your computer:
 - Set username and password to something you will remember
 - Run `sudo apt update` and type in the password you just set
 
-## Download Anaconda
-We recommend installing OpenSoundscape in a package manager. We find that the easiest package manager for new users is "Anaconda," a program which includes Python and tools for managing Python packages. Below are instructions for downloading Anaconda in the Ubuntu environment.
+## Option 1 (recommended): install with `uv`
+In the Ubuntu terminal:
+- Install [uv](https://docs.astral.sh/uv/getting-started/installation/): `curl -LsSf https://astral.sh/uv/install.sh | sh` (then close and reopen the terminal)
+- Create a virtual environment (uv downloads a compatible Python if needed): `uv venv --python 3.12 ~/opensoundscape-env`
+- Activate the environment: `source ~/opensoundscape-env/bin/activate`
+- Install opensoundscape: `uv pip install --upgrade opensoundscape`
+
+You can skip the Anaconda instructions below.
+
+## Option 2: install with Anaconda
+### Download Anaconda
+We recommend installing OpenSoundscape in a package manager. Besides uv, one option is "Anaconda," a program which includes Python and tools for managing Python packages. Below are instructions for downloading Anaconda in the Ubuntu environment.
 
 - Open [this page](https://www.anaconda.com/products/individual) and scroll down to the "Anaconda Installers" section. Under the Linux section, right click on the link “64-Bit (x86) Installer” and click “Copy link”`
 - Download the installer:
@@ -48,7 +58,7 @@ We recommend installing OpenSoundscape in a package manager. We find that the ea
 
 You can now manage packages with `conda`.
 
-## Install OpenSoundscape in virtual environment
+### Install OpenSoundscape in conda virtual environment
 - Create a Python (>=3.9) conda environment for opensoundscape: `conda create --name opensoundscape pip python=3.10` (you can leave out the requirement of python 3.10, just make sure you have at least python 3.9)
 - Activate the environment: `conda activate opensoundscape`
 - Install opensoundscape using pip: `pip install --upgrade opensoundscape`

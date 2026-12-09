@@ -3,6 +3,7 @@
 
 Uses "legacy" scipy.signal.spectrogram function and different default parameters
 """
+
 import warnings
 import os
 

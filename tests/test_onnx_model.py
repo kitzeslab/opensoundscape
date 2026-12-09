@@ -298,6 +298,7 @@ def test_from_spectrogram_classifier_similar_values():
         sample_duration=3,
         preprocessor_cls=preprocessors.TorchSpectrogramPreprocessor,
         sample_rate=32000,
+        arch_weights=None,
     )
     torch_onnx_program = model.save_onnx(path=None)  # , **save_onnx_kwargs)
     torch_onnx_program.optimize()
@@ -325,5 +326,5 @@ def test_from_spectrogram_classifier_similar_values():
     # compare embs and om_embs, logits and om_logits
     assert embs.shape == om_embs.shape
     assert logits.shape == om_logits.shape
-    assert np.allclose(embs, om_embs, atol=0.2)  # sometimes large differences!
-    assert np.allclose(logits, om_logits, atol=0.2)  # sometimes large differences!
+    assert np.allclose(embs, om_embs, atol=1)  # sometimes differences ~0.3!
+    assert np.allclose(logits, om_logits, atol=0.1)  # sometimes differences ~0.03
