@@ -52,7 +52,8 @@ Details about installation are available on the OpenSoundscape documentation at 
 
 #### How do I install OpenSoundscape?
 
-* Most users should install OpenSoundscape via pip, preferably within a virtual environment: `pip install --upgrade opensoundscape`. 
+* Using [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended): create a virtual environment and install OpenSoundscape with `uv venv && uv pip install --upgrade opensoundscape`, or add it to a uv project with `uv add opensoundscape`.
+* Alternatively, install OpenSoundscape via pip, preferably within a virtual environment: `pip install --upgrade opensoundscape`. 
 * To use OpenSoundscape in Jupyter Notebooks (e.g. for tutorials), follow the installation instructions for your operating system, then follow the "Jupyter" instructions.
 * Contributors and advanced users can also use [uv](https://docs.astral.sh/uv/) to install OpenSoundscape using the "Contributor" instructions
 
