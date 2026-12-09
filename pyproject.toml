@@ -46,7 +46,7 @@ dependencies = [
 # optional dependencies (install with `pip install opensoundscape[viz]` etc.)
 [project.optional-dependencies]
 viz = ["ipywidgets>=8.1.8", "plotly>=6.6.0", "anywidget>=0.9.0"]
-tensorflow = ["tensorflow==2.20.0", "tensorflow-hub>=0.14.0", "keras>=3.12.0"]
+tensorflow = ["tensorflow==2.22.0", "tensorflow-hub>=0.14.0", "keras>=3.12.0"]
 onnx = ["onnx>=1.22.0", "onnxruntime>=1.23.2", "onnxscript>=0.5.4"]
 hoplite = ["perch-hoplite>=1.0.1"]
 grad-cam = ["grad-cam>=1.5.0"]
@@ -54,7 +54,7 @@ all = [
   "ipywidgets>=8.1.8",
   "plotly>=6.6.0",
   "anywidget>=0.9.0",
-  "tensorflow==2.20.0",
+  "tensorflow==2.22.0",
   "tensorflow-hub>=0.14.0",
   "onnx>=1.22.0",
   "onnxruntime>=1.23.2",
