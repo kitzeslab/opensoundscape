@@ -220,9 +220,6 @@ class Audio:
         the desired clip is in the audio. For mp3 files, access time grows
         linearly with time since the beginning of the file.
 
-        This function relies on librosa.load(), which supports wav natively but
-        requires ffmpeg for mp3 support.
-
         Args:
             path (str, Path): path to an audio file
             sample_rate (int, None): resample audio with value and resample_type,
@@ -347,7 +344,9 @@ class Audio:
         return cls(samples, sample_rate, resample_type=resample_type)
 
     @classmethod
-    def from_xc(cls, xc_recording, sample_rate=None, resample_type=DEFAULT_RESAMPLE_TYPE):
+    def from_xc(
+        cls, xc_recording, sample_rate=None, resample_type=DEFAULT_RESAMPLE_TYPE
+    ):
         """Download xeno-canto recording and create Audio object
 
         Args:
@@ -1932,9 +1931,6 @@ def _audio_from_file_handler(
     the desired clip is in the audio. For mp3 files, access time grows
     linearly with time since the beginning of the file.
 
-    This function relies on librosa.load(), which supports wav natively but
-    requires ffmpeg for mp3 support.
-
     Args:
         path (str, Path): path to an audio file
         sample_rate (int, None): resample audio with value and resample_type,
@@ -2168,9 +2164,6 @@ class MultiChannelAudio(Audio):
         This will efficiently read sections of a .wav file regardless of where
         the desired clip is in the audio. For mp3 files, access time grows
         linearly with time since the beginning of the file.
-
-        This function relies on librosa.load(), which supports wav natively but
-        requires ffmpeg for mp3 support.
 
         Args:
             path (str, Path): path to an audio file
