@@ -27,14 +27,23 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: uv sync --locked
+      - name: Install dependencies (not opensoundscape itself)
+      # We install the dependencies but not the package so that we can
+      # test the built wheel (rather than checked out code) on the test suite below.
+        run: uv sync --locked --no-install-project
       - name: Run black check
-        run: uv run black . --check --diff
-      - name: Run pytest
-        run: uv run pytest -n auto --durations=15
+        run: uv run --no-sync black . --check --diff
       - name: Build package
         run: uv build
+      - name: Smoke test wheel in a clean environment
+        run: |
+          WHEEL=$(ls "$PWD"/dist/*.whl)
+          cd "$RUNNER_TEMP"  # otherwise Python imports the local source
+          uv run --isolated --no-project --with "$WHEEL" python -c "import opensoundscape"
+      - name: Install wheel and run tests against it
+        run: |
+          uv pip install --no-deps dist/*.whl
+          uv run --no-sync pytest -n auto --durations=15  # --no-sync: keep the wheel installed
   test_macos:
     runs-on: macos-latest
     timeout-minutes: 45

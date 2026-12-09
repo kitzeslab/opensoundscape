@@ -77,11 +77,11 @@ Build the source distribution and wheel with `uv build`; the results are written
 
 ## Release protocol
 
-Releases are made by maintainers. Releases are built from `master`, which is protected: changes reach it only through an approved pull request from `develop`. Throughout, `X.Y.Z` stands for the new version number.
+Releases are made by maintainers. Releases are built from `master`, which is protected: changes reach it only through an approved pull request from `develop`. Pushing a version tag makes GitHub Actions build and test the package and draft a GitHub release; publishing that draft uploads the package to PyPI (see `.github/workflows/release.yml`). Do not build or upload release files by hand. Throughout, `X.Y.Z` stands for the new version number.
 
 ### Before the release (on `develop`)
 
-If an error appears at any point before the final `dist/` files are created, fix it in `develop` and restart from the step that failed (or from the top, if the fix was substantial).
+If an error appears at any point before the release is tagged, fix it in `develop` and restart from the step that failed (or from the top, if the fix was substantial).
 
 1. **Update version numbers.** Run `python scripts/bump_version.py X.Y.Z` (add `--dry-run` to preview) and push to GitHub.
 
@@ -89,14 +89,14 @@ If an error appears at any point before the final `dist/` files are created, fix
 
 2. **Update the lock file.** Run `uv lock` (use `uv lock --upgrade` to also refresh dependency versions), then `uv sync --extra all` to confirm that the environment installs from the lock file. Commit the updated `uv.lock`.
 3. **Update authors and citation.** Check the author list and copyright in `docs/conf.py` and `pyproject.toml`, and the suggested citation in `README.md`.
-4. **Update the changelog.** Make sure `CHANGELOG.md` describes the release.
+4. **Update the changelog.** Make sure `CHANGELOG.md` has a `## [vX.Y.Z]` section describing the release, and update the version links at the bottom of the file. You will copy this section into the GitHub release.
 5. **Re-run the tutorial notebooks.** On `develop`, `uv run scripts/run_tutorials.sh -u` runs all notebooks, reports any failures, and replaces the output cells with updated content for all notebooks that succeeded. Alternatively, run via the github CI by manually triggering the workflow Action. Resolve any errors, then commit and push the notebooks.
 6. **Check the documentation.** Documentation should build automatically on readthedocs on pushes to develop. 
    1. Check that both the Tutorials and the API pages look right. 
    2. Open the build page, choose "view raw", and search for "exception": the docs can build and pass even when errors occurred
    3. If you see "No module named x" errors, add the missing packages to the `autodoc_mock_imports` list in `docs/conf.py` and rebuild.
    4. If you changed the URL of any page, add a redirect: log into the kitzeslab Read the Docs account and go to OpenSoundscape > Admin > Redirects, then add a Page Redirect. For example, if the tutorial `docs/tutorials/old_tutorial.ipynb` was renamed to `new_tutorial.ipynb`, redirect `/tutorials/old_tutorial.html` to `/tutorials/new_tutorial.html` (note the `.html`, not `.ipynb`, extension).
-7. **Check that the package builds.** Delete any old files in `dist/`, then run `uv build`. This creates a source distribution (`.tar.gz`) and a wheel (`.whl`) in `dist/`; check that both are named with the correct version.
+7. **Check that CI passes on `develop`.** CI builds the wheel, installs it, and runs the test suite against it, which catches packaging errors such as a module missing from the wheel.
 
 ### Release part 1: merge `develop` into `master`
 
@@ -107,44 +107,48 @@ If an error appears at any point before the final `dist/` files are created, fix
 5. First team member: merge `develop` into `master`.
 6. Wait for the docs build and CI to pass on `master`.
 
-### Build the final distribution files
+### Release part 2: tag and draft the release
 
-On your local machine, check out `master`, pull the changes, remove any files in `dist/`, and run `uv build` to build the distribution files for this release. They should be named for the new version.
+1. Tag the merge commit on `master` and push the tag. The tag is the version number with a leading `v`:
 
-### Tag and Release
+```bash
+git checkout master && git pull
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
 
-1. When you are sure the package is ready, create a GitHub release with the tag `X.Y.Z` (binaries do not need to be attached).
+2. Wait for the "Release" workflow to finish in the repository's Actions tab. It checks that the tag is on `master` and matches `__version__`, builds the package, and tests the wheel. If everything passes, it creates a draft release with the wheel and source distribution attached.
 
-### Publish to PyPi
+If the workflow fails, or you find a problem with the draft, nothing is public yet. Delete the draft release (if there is one) and the tag, fix the problem through `develop` and a pull request, then tag again:
 
-1. Make sure that only the two files for this version are in `dist/`.
-2. Publish to PyPI: `uv publish --token <your token>` (or set `UV_PUBLISH_TOKEN` as an environment variable, then just run `uv publish`).   
+```bash
+git push --delete origin vX.Y.Z
+git tag -d vX.Y.Z
+```
 
-Alternatively, use twine: `python -m twine upload --repository opensoundscape dist/*`. If twine raises a `KeyError`, make sure you are using the twine installed in your active environment, update `pkginfo`, and if it is still broken try `twine==6.0.1`.
+> Create the release by pushing a tag, not with GitHub's "Draft a new release" button: a release made by hand has no files attached, so it cannot be uploaded to PyPI.
+
+### Release part 3: publish
+
+1. Open the draft on the [GitHub releases page](https://github.com/kitzeslab/opensoundscape/releases) and edit its description. Paste in this version's section of `CHANGELOG.md` above the automatically generated list of pull requests. Leave the tag and the attached files unchanged.
+2. Click "Publish release". **This uploads the attached files to PyPI and cannot be undone**: PyPI never allows a version's files to be replaced, so fixing a mistake after this point requires a new version number.
+3. Wait for the "Release" workflow to finish. If the upload fails, fix the cause and choose "Re-run failed jobs" in the Actions tab.
+4. Check the published package from outside the repository (otherwise Python imports the local code). It can take a few minutes for a new version to become available.
+
+```bash
+cd ~ && uv run --isolated --no-project --refresh --with opensoundscape==X.Y.Z python -c "import opensoundscape; print(opensoundscape.__version__)"
+```
+
+If a published version turns out to be broken, [yank it on PyPI](https://docs.pypi.org/project-management/yanking/) so that `pip` no longer installs it by default, and release a fixed version.
 
 ### Clean-up
 
 Merge `master` into `develop`, so that `develop` is not listed as being "one commit behind" `master`. As long as nobody committed to `master` directly, the two branches are identical except for the merge commit from the PR.
 
-### First-time PyPI setup
+### One-time PyPI setup
 
-Each maintainer only needs to do this once.
+This only needs to be done once for the project, not by each maintainer. The release workflow uploads to PyPI by [trusted publishing](https://docs.pypi.org/trusted-publishers/), so no API tokens are needed.
 
-1. Log into the project-managing account on PyPI and create an API token. Name it after yourself and set its scope to just "Project: opensoundscape".
-2. To publish with `uv`, pass the token with `--token` or the `UV_PUBLISH_TOKEN` environment variable (add it to your `~/.zshenv` or equivalent). To publish with twine, install it (e.g. `uv tool install twine`) and add the following to `~/.pypirc`:
-
-```
-[distutils]
-  index-servers =
-    pypi
-    opensoundscape
-
-[pypi]
-  username = __token__
-  password = <PUT YOUR TOKEN HERE>
-
-[opensoundscape]
-  repository = https://upload.pypi.org/legacy/
-  username = __token__
-  password = <PUT YOUR TOKEN HERE>
-```
+1. On GitHub, go to Settings > Environments and create an environment named `pypi`. Under "Deployment branches and tags", allow only tags matching `v*`. Optionally, add required reviewers, who must then approve each upload.
+2. On PyPI, log into the project-managing account, open the Publishing settings of the `opensoundscape` project, and add a GitHub trusted publisher with owner `kitzeslab`, repository `opensoundscape`, workflow `release.yml`, and environment `pypi`.
+3. After the first successful release, delete any old PyPI API tokens for the project.

@@ -9,7 +9,9 @@ Entries for v0.13.2 and earlier were backfilled (in condensed form) from the
 [GitHub releases](https://github.com/kitzeslab/opensoundscape/releases); see those pages for
 complete notes and lists of merged pull requests.
 
-## [v0.13.3]
+## [v0.13.4]
+
+>Note: v0.13.3 was yanked from PyPI because its distributables were broken due to a gitignored module. It was otherwise equivalent to v0.13.4.
 
 ### Fixed
 
