@@ -3,7 +3,7 @@ Modified Steered Response Power Implementation
 """
 import torch
 import scipy.signal as sig
-from . import gcc
+from .gcc import gcc
 
 def msrp_reduce(x, dim = 0, reduction = 'mean', keepdim = False):
     """
@@ -47,8 +47,6 @@ class MSRPCore(torch.nn.Module):
         Args:
           recorder_array: RecorderLocalizationArray object containing recorder array parameters (such as recorder locations, samplerates, etc)
           point_grid: UniformLocalizationGrid object containing (uniform) grid points to evaluate mSRP on
-          window_length: length of sliding window to use, in seconds
-          window_stride: stride of windows (eg how many seconds between consecutive windows), in seconds
           gcc_filter: the generalized cross-correlation filter to use, see signal_processing.gcc() for more details
           device: torch device to run initialization code on, this can be changed later
           dtype: datatype to store internal data, can use to control memory vs precision tradeoff (but you may get infs!)
@@ -61,8 +59,6 @@ class MSRPCore(torch.nn.Module):
         if device is None:
             device = torch.get_default_device()
 
-        self = self.to(device) # this is maybe scuffed
-
         # store needed recorder information
         self.recorder_array = recorder_array.to(device=device, dtype=dtype)
 
@@ -74,6 +70,7 @@ class MSRPCore(torch.nn.Module):
         self.sos = recorder_array.speed_of_sound
         self.dtype = dtype
         self.device = device
+        self.chunksize = chunksize
 
         # msrp z reduction setting
         self.z_reduction = msrp_z_reduction
@@ -81,7 +78,7 @@ class MSRPCore(torch.nn.Module):
         self.n_recorders = recorder_array.recorder_locations.shape[0]
 
         ### precompute info for MSRP calculation
-        idxs_lo, idxs_hi = self._calculate_pair_lags(self.recorder_array, self.point_grid)
+        idxs_lo, idxs_hi = self._calculate_pair_lags(self.recorder_array, self.point_grid, chunksize)
         self.idxs_lo = torch.nn.Buffer(idxs_lo)
         self.idxs_hi = torch.nn.Buffer(idxs_hi)
 
@@ -125,8 +122,9 @@ class MSRPCore(torch.nn.Module):
         ### chunk the computation for memory
         chunksize = G if chunksize is None else chunksize
         for ch_idx in range(0, G, chunksize):
+            ch_slice = slice(ch_idx, ch_idx + chunksize)
             # get grid subset
-            ch_grid = grid[ch_idx:ch_idx+chunksize, :] # [C, 3]
+            ch_grid = grid[ch_slice, :] # [C, 3]
 
             # compute vectors and distances from grid cells to recorders
             d_vec = ch_grid[None] - recorder_locs[:, None] # [N, C, 3]
@@ -154,8 +152,8 @@ class MSRPCore(torch.nn.Module):
             tau_hi = tau + h # [P, C]
 
             ## convert to indexes
-            idxs_lo[..., ch_idx:ch_idx + chunksize] = torch.floor(tau_lo * fs).clamp(idxs_lo, -max_lag, max_lag).to(idx_dtype) # [P, C]
-            idxs_hi[..., ch_idx:ch_idx + chunksize] = torch.ceil(tau_hi * fs).clamp(idxs_lo, -max_lag, max_lag).to(idx_dtype) # [P, C]
+            idxs_lo[..., ch_slice] = torch.floor(tau_lo * fs).clamp(-max_lag, max_lag).to(idx_dtype) # [P, C]
+            idxs_hi[..., ch_slice] = torch.ceil(tau_hi * fs).clamp(-max_lag, max_lag).to(idx_dtype) # [P, C]
 
         return idxs_lo, idxs_hi # [P, G], [P, G]
 
@@ -176,7 +174,6 @@ class MSRPCore(torch.nn.Module):
         2) Compute mSRP value for each grid cell
         """
         recordings = recordings.to(dtype=self.dtype, device=self.device)
-        recorder_pairs = recorder_pairs.to(self.device)
 
         # normalize audio filters
         if isinstance(audio_filters, tuple):
@@ -193,19 +190,18 @@ class MSRPCore(torch.nn.Module):
         recordings = recordings * cc_window
 
         ## Get selected recorder indexes
-        recorder_pairs = self.recorder_array.get_pairs(sel_recorders) # size [P, 2]
+        recorder_pairs, pair_mask = self.recorder_array.get_pairs(sel_recorders) # size [P', 2], [P]
 
         ## find largest inter-recorder distance possible
-        # max fft size needed to avoid alising on the useful parts is K
-        K = self.recorder_array.recorder_range / self.sos * self.fs
+        # max fft size needed to avoid alising on the useful parts is K = max_lag
+        max_lag = int(self.recorder_array.recorder_range / self.sos * self.fs)
 
         # get recordings to cross-correlate
-        x_recordings = torch.index_select(recordings, -2, recorder_pairs[:, 0]) # [P, N]
-        y_recordings = torch.index_select(recordings, -2, recorder_pairs[:, 1]) # [P, N]
+        x_recordings = torch.index_select(recordings, -2, recorder_pairs[:, 0]) # [P', N]
+        y_recordings = torch.index_select(recordings, -2, recorder_pairs[:, 1]) # [P', N]
 
         ## compute recording GCCs:
         # we can get away with aliasing in the lags we don't use
-        max_lag = K
         pair_ccs = gcc(
             x = x_recordings,
             y = y_recordings,
@@ -219,12 +215,17 @@ class MSRPCore(torch.nn.Module):
 
         ### Compute mSRP grid:
         # with accumulated cross-correlations, the original accumulation becomes a subtraction
-        idxs_lo = self.idxs_lo + max_lag # [P, G]
-        idxs_hi = self.idxs_hi + max_lag # [P, G]
+        G = self.point_grid.n_points
+        chunksize = G if self.chunksize is None else self.chunksize
+        msrp_grid_vals = torch.empty(G, dtype=pair_ccs_accum.dtype, device=pair_ccs_accum.device)
 
-        # this has to be [P, K], [P, G] -> [P, G] -> G
-        msrp_grid_vals = (pair_ccs_accum.gather(-1, idxs_hi) - pair_ccs_accum.gather(-1, idxs_lo)
-                          ).sum(dim=-2)
+        for ch_idx in range(0, G, chunksize):
+            ch_slice = slice(ch_idx, ch_idx + chunksize)
+            idxs_lo = self.idxs_lo[pair_mask, ch_slice].long() + max_lag
+            idxs_hi = self.idxs_hi[pair_mask, ch_slice].long() + max_lag + 1
+
+            msrp_grid_vals[ch_slice] = (pair_ccs_accum.gather(-1, idxs_hi) - pair_ccs_accum.gather(-1, idxs_lo)
+                                        ).sum(dim=-2)
 
         # turn into 3d grid
         msrp = msrp_grid_vals.reshape(*self.point_grid.ax_sizes) # [X, Y, Z]

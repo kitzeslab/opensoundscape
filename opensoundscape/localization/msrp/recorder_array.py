@@ -135,4 +135,4 @@ class RecorderLocalizationArray(torch.nn.Module):
         # get the pertinent pairs
         rec_pairs = self.recorder_pairs[recorder_pair_mask, :].clone()
 
-        return rec_pairs
+        return rec_pairs, recorder_pair_mask
