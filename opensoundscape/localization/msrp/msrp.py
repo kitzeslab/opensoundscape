@@ -157,11 +157,11 @@ class MSRPCore(torch.nn.Module):
 
         return idxs_lo, idxs_hi # [P, G], [P, G]
 
-    def localize(self, recordings: torch.tensor, sel_recorders: list,
+    def localize_event(self, recordings: torch.tensor, sel_recorders: list,
                  audio_filters: list[tuple] | tuple[float, float] | None = None,
                  return_msrp = False):
         """
-        Compute mSRP over grid points with selected recorder pairs
+        Compute mSRP over grid points with selected recorder pairs, and localize event by finding the global maxima
         Args:
           recordings: _all_ recordings, size [N, L]
           sel_recorders: list of selected recorder IDs to use for localization (will use all their pairs too)
@@ -172,6 +172,7 @@ class MSRPCore(torch.nn.Module):
         0) Apply window to the recordings (of the given length)
         1) Compute GCC of recorder pairs, trim to the max valid length, then accumulate in one operation
         2) Compute mSRP value for each grid cell
+        3) take argmax to find global mSRP max (after optional z reduction)
         """
         recordings = recordings.to(dtype=self.dtype, device=self.device)
 
@@ -208,7 +209,7 @@ class MSRPCore(torch.nn.Module):
             audio_filters=audio_filters,
             gcc_filter = self.gcc_filter,
             max_lag=max_lag
-        )
+        ).abs() # the absolute value is _really_ important - otherwise the GCCs cancel
 
         ## shortcut MSRP sum evaluation by pre-accumulating CCs
         pair_ccs_accum = torch.nn.functional.pad(torch.cumsum(pair_ccs, -1), (1, 0)) # [P, K]
