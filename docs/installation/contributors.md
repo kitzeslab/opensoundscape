@@ -2,7 +2,7 @@
 
 Contributors and advanced users can use this workflow to install OpenSoundscape using [uv](https://docs.astral.sh/uv/). uv installation allows direct use of the most recent version of the code. This workflow allows advanced users to use the newest features in OpenSoundscape, and allows developers/contributors to build and test their contributions.
 
-## uv installation
+## Development environment: uv
 
 * Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
 * **Internal Contributors**: Clone this github repository to your machine:
@@ -14,6 +14,7 @@ Contributors and advanced users can use this workflow to install OpenSoundscape 
   - To include optional dependencies, use `uv sync --extra all` (or specific extras such as `--extra viz`).
   - Run commands in the environment with `uv run`, e.g. `uv run pytest`, or activate it with `source .venv/bin/activate`.
   - To add or change a dependency, edit `pyproject.toml` and run `uv lock` (or use `uv add <package>` / `uv add --dev <package>`), and commit the updated `uv.lock`.
+* install pre-commit hooks (black formatting): `uv run pre-commit install`
 * Install the `ffmpeg` dependency. On a Mac, `ffmpeg` can be installed using Homebrew.
 * Run the test suite to ensure that everything installed properly. From the top-level directory, run the command `uv run pytest`.
 
