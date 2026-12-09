@@ -127,5 +127,8 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 path = "opensoundscape/__init__.py"
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/docs"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["opensoundscape"]
