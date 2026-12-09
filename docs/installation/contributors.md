@@ -52,6 +52,8 @@ uv run pytest -n auto                        # run in parallel with pytest-xdist
 uv run pytest tests/test_cnn.py -k predict   # one file / name filter
 uv run pytest --durations=15                 # report the 15 slowest tests
 OPSO_TEST_FORCE_CPU=1 uv run pytest          # force cpu, as on CI
+uv run scripts/run_tutorials.sh              # run all tutorial notebooks & report failures
+uv run scripts/run_tutorials.sh -u           # run notebooks & update their contents
 ```
 
 Notes:
@@ -84,7 +86,7 @@ If an error appears at any point before the final `dist/` files are created, fix
 2. **Update the lock file.** Run `uv lock` (use `uv lock --upgrade` to also refresh dependency versions), then `uv sync --extra all` to confirm that the environment installs from the lock file. Commit the updated `uv.lock`.
 4. **Update authors and citation.** Update the author list and copyright in `docs/conf.py` and `pyproject.toml`, and the suggested citation in `README.md`.
 5. **Update the changelog.** Make sure `CHANGELOG.md` describes the release.
-6. **Re-run the tutorial notebooks.** On `develop`, run all notebooks in `docs/tutorials` and fix any errors (you may need to pull from the `docs` branch). Commit and push the notebooks.
+6. **Re-run the tutorial notebooks.** On `develop`, `uv run scripts/run_tutorials.sh -u` runs all notebooks, reports any failures, and replaces the output cells with updated content for all notebooks that succeeded. Resolve any errors, then commit and push the notebooks.
 7. **Check the documentation.**
    * Regenerate the automatic API documentation: delete any files in `docs/source`, then from the repository root run `uv run sphinx-apidoc -o docs/source opensoundscape -T` to generate an `.rst` file for each module. These are included through the toctree in `index.rst` (`source/opensoundscape`). Remove the top-level header "opensoundscape package" from `opensoundscape.rst`, since it adds unnecessary nesting.
    * Build locally: `uv run python -m sphinx -T -b html -d _build/doctrees -D language=en docs docs/_build/html`
@@ -93,15 +95,6 @@ If an error appears at any point before the final `dist/` files are created, fix
    * If you see "No module named x" errors, add the missing packages to the `autodoc_mock_imports` list in `docs/conf.py` and rebuild.
    * If you changed the URL of any page, add a redirect: log into the kitzeslab Read the Docs account and go to OpenSoundscape > Admin > Redirects, then add a Page Redirect. For example, if the tutorial `docs/tutorials/old_tutorial.ipynb` was renamed to `new_tutorial.ipynb`, redirect `/tutorials/old_tutorial.html` to `/tutorials/new_tutorial.html` (note the `.html`, not `.ipynb`, extension).
 8. **Check that the package builds.** Delete any old files in `dist/`, then run `uv build`. This creates a source distribution (`.tar.gz`) and a wheel (`.whl`) in `dist/`; check that both are named with the correct version.
-9. **Optional: run the tests against the built wheel.** In a fresh environment, install the wheel and run the tests, e.g.
-   ```bash
-   uv venv /tmp/opso_test_env --python 3.10   # or another supported version
-   source /tmp/opso_test_env/bin/activate
-   uv pip install dist/opensoundscape-X.Y.Z-py3-none-any.whl pytest
-   pytest
-   deactivate
-   ```
-   Delete the test environment when done.
 
 ### Release part 1: merge `develop` into `master`
 
