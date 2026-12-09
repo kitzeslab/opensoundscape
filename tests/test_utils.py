@@ -1,8 +1,6 @@
 import numpy as np
 import pytest
 import pandas as pd
-import pytz
-import datetime
 import torch
 import random
 from opensoundscape.ml import cnn, cnn_architectures

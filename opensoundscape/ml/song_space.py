@@ -52,7 +52,7 @@ class SongSpace:
         path (str): The path to the SongSpace directory
         feature_extractor (str or model): The feature extractor to use for embedding audio clips.
             Can be a string key for a model in the bioacoustics model zoo ("bs-convnext", "birdnet",
-            "perch", "perch2") or a custom model object with an embed() method and a classifier
+            "perch", "perch2", "perch2_onnx", "perch2_litert") or a custom model object with an embed() method and a classifier
             attribute with an in_features property indicating the embedding dimension.
         sample_duration (float): duration of audio clips to embed and classify, in seconds; if None,
             uses the default sample duration of the feature extractor
@@ -160,10 +160,12 @@ class SongSpace:
                 feature_extractor = bmz.Perch2()
             elif feature_extractor == "perch2_onnx":
                 feature_extractor = bmz.Perch2ONNX(headless=True)
+            elif feature_extractor == "perch2_litert":
+                feature_extractor = bmz.Perch2LiteRT()
             else:
                 raise ValueError(
                     f"Unsupported feature extractor: {feature_extractor}. Supported options are "
-                    "'bs-convnext', 'birdnet', 'perch', 'perch2', and 'perch2_onnx' (or pass your own model object)."
+                    "'bs-convnext', 'birdnet', 'perch', 'perch2', 'perch2_onnx', and 'perch2_litert' (or pass your own model object)."
                 )
 
         else:

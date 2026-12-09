@@ -220,9 +220,6 @@ class Audio:
         the desired clip is in the audio. For mp3 files, access time grows
         linearly with time since the beginning of the file.
 
-        This function relies on librosa.load(), which supports wav natively but
-        requires ffmpeg for mp3 support.
-
         Args:
             path (str, Path): path to an audio file
             sample_rate (int, None): resample audio with value and resample_type,
@@ -311,7 +308,7 @@ class Audio:
         return cls(samples, sample_rate, resample_type=resample_type)
 
     @classmethod
-    def from_url(cls, url, sample_rate=None, resample_type="kaiser_fast"):
+    def from_url(cls, url, sample_rate=None, resample_type=DEFAULT_RESAMPLE_TYPE):
         """Read audio file from URL
 
         Download audio from a URL and create an Audio object
@@ -322,7 +319,7 @@ class Audio:
             url: Location to download the file from
             sample_rate: The final sampling rate of Audio object [default: None]
                 - if None, retains original sample rate
-            resample_type: The librosa method to do resampling [default: "kaiser_fast"]
+            resample_type: The librosa method to do resampling [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
 
         Returns:
             Audio object
@@ -347,14 +344,16 @@ class Audio:
         return cls(samples, sample_rate, resample_type=resample_type)
 
     @classmethod
-    def from_xc(cls, xc_recording, sample_rate=None, resample_type="kaiser_fast"):
+    def from_xc(
+        cls, xc_recording, sample_rate=None, resample_type=DEFAULT_RESAMPLE_TYPE
+    ):
         """Download xeno-canto recording and create Audio object
 
         Args:
             xc_recording: xeno-canto recording ID, e.g. 380406
             sample_rate: The final sampling rate of Audio object [default: None]
                 - if None, retains original sample rate
-            resample_type: The librosa method to do resampling [default: "kaiser_fast"]
+            resample_type: The librosa method to do resampling [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
 
         Returns:
             Audio object
@@ -1932,9 +1931,6 @@ def _audio_from_file_handler(
     the desired clip is in the audio. For mp3 files, access time grows
     linearly with time since the beginning of the file.
 
-    This function relies on librosa.load(), which supports wav natively but
-    requires ffmpeg for mp3 support.
-
     Args:
         path (str, Path): path to an audio file
         sample_rate (int, None): resample audio with value and resample_type,
@@ -2168,9 +2164,6 @@ class MultiChannelAudio(Audio):
         This will efficiently read sections of a .wav file regardless of where
         the desired clip is in the audio. For mp3 files, access time grows
         linearly with time since the beginning of the file.
-
-        This function relies on librosa.load(), which supports wav natively but
-        requires ffmpeg for mp3 support.
 
         Args:
             path (str, Path): path to an audio file

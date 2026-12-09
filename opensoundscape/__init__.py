@@ -19,7 +19,7 @@ API tiers
 See the "API stability" page of the documentation for details.
 """
 
-__version__ = "0.13.2"
+__version__ = "0.13.3"
 
 import importlib as _importlib
 import sys as _sys
@@ -120,6 +120,9 @@ _DEPRECATED_NAMES = {
     "AudioSample": "opensoundscape.sample",
     "show_tensor_grid": "opensoundscape.preprocess.utils",
     "annotate": "opensoundscape.visualization",
+    "GetRecordingStartTimeError": "opensoundscape.data_selection",
+    "select_files_in_date_range": "opensoundscape.data_selection",
+    "select_files_in_time_range": "opensoundscape.data_selection",
     "SpatialEvent": "opensoundscape.localization",
     "SynchronizedRecorderArray": "opensoundscape.localization",
 }

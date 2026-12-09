@@ -2,7 +2,7 @@
 
 Contributors and advanced users can use this workflow to install OpenSoundscape using [uv](https://docs.astral.sh/uv/). uv installation allows direct use of the most recent version of the code. This workflow allows advanced users to use the newest features in OpenSoundscape, and allows developers/contributors to build and test their contributions.
 
-## uv installation
+## Development environment: uv
 
 * Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
 * **Internal Contributors**: Clone this github repository to your machine:
@@ -14,6 +14,7 @@ Contributors and advanced users can use this workflow to install OpenSoundscape 
   - To include optional dependencies, use `uv sync --extra all` (or specific extras such as `--extra viz`).
   - Run commands in the environment with `uv run`, e.g. `uv run pytest`, or activate it with `source .venv/bin/activate`.
   - To add or change a dependency, edit `pyproject.toml` and run `uv lock` (or use `uv add <package>` / `uv add --dev <package>`), and commit the updated `uv.lock`.
+* install pre-commit hooks (black formatting): `uv run pre-commit install`
 * Install the `ffmpeg` dependency. On a Mac, `ffmpeg` can be installed using Homebrew.
 * Run the test suite to ensure that everything installed properly. From the top-level directory, run the command `uv run pytest`.
 
@@ -60,6 +61,8 @@ uv run pytest -n auto                        # run in parallel with pytest-xdist
 uv run pytest tests/test_cnn.py -k predict   # one file / name filter
 uv run pytest --durations=15                 # report the 15 slowest tests
 OPSO_TEST_FORCE_CPU=1 uv run pytest          # force cpu, as on CI
+uv run scripts/run_tutorials.sh              # run all tutorial notebooks & report failures
+uv run scripts/run_tutorials.sh -u           # run notebooks & update their contents
 ```
 
 Notes:
@@ -74,8 +77,83 @@ Notes:
 
 ### Contributing to documentation
 
+Documentation is built with sphinx and read the docs, and is hosted at opensoundscape.org. 
 Build the documentation using `uv run sphinx-build docs docs/_build`
 
 ### Building a distribution
 
 Build the source distribution and wheel with `uv build`; the results are written to `dist/`.
+
+## Release protocol
+
+Releases are made by maintainers. Releases are built from `master`, which is protected: changes reach it only through an approved pull request from `develop`. Throughout, `X.Y.Z` stands for the new version number.
+
+### Before the release (on `develop`)
+
+If an error appears at any point before the final `dist/` files are created, fix it in `develop` and restart from the step that failed (or from the top, if the fix was substantial).
+
+1. **Update version numbers.** Run `python scripts/bump_version.py X.Y.Z` (add `--dry-run` to preview) and push to GitHub.
+
+> The version is defined in a single place, `__version__` in `opensoundscape/__init__.py`; `pyproject.toml` (via hatch) and `docs/conf.py` read it from there. The script sets `__version__` and also updates the pinned `opensoundscape==X.Y.Z` install line in the Colab cell of each tutorial notebook in `docs/tutorials/`. The pin is exact because otherwise pip can silently install an older release when the latest conflicts with the pinned dependencies. Do not use find/replace-all on the whole project: `uv.lock` contains version numbers of other packages that must not be changed. If you add a new place where the version is hardcoded, extend the script rather than editing it by hand.
+
+2. **Update the lock file.** Run `uv lock` (use `uv lock --upgrade` to also refresh dependency versions), then `uv sync --extra all` to confirm that the environment installs from the lock file. Commit the updated `uv.lock`.
+3. **Update authors and citation.** Check the author list and copyright in `docs/conf.py` and `pyproject.toml`, and the suggested citation in `README.md`.
+4. **Update the changelog.** Make sure `CHANGELOG.md` describes the release.
+5. **Re-run the tutorial notebooks.** On `develop`, `uv run scripts/run_tutorials.sh -u` runs all notebooks, reports any failures, and replaces the output cells with updated content for all notebooks that succeeded. Alternatively, run via the github CI by manually triggering the workflow Action. Resolve any errors, then commit and push the notebooks.
+6. **Check the documentation.** Documentation should build automatically on readthedocs on pushes to develop. 
+   1. Check that both the Tutorials and the API pages look right. 
+   2. Open the build page, choose "view raw", and search for "exception": the docs can build and pass even when errors occurred
+   3. If you see "No module named x" errors, add the missing packages to the `autodoc_mock_imports` list in `docs/conf.py` and rebuild.
+   4. If you changed the URL of any page, add a redirect: log into the kitzeslab Read the Docs account and go to OpenSoundscape > Admin > Redirects, then add a Page Redirect. For example, if the tutorial `docs/tutorials/old_tutorial.ipynb` was renamed to `new_tutorial.ipynb`, redirect `/tutorials/old_tutorial.html` to `/tutorials/new_tutorial.html` (note the `.html`, not `.ipynb`, extension).
+7. **Check that the package builds.** Delete any old files in `dist/`, then run `uv build`. This creates a source distribution (`.tar.gz`) and a wheel (`.whl`) in `dist/`; check that both are named with the correct version.
+
+### Release part 1: merge `develop` into `master`
+
+1. Create a pull request from `develop` into `master`.
+2. Wait for the docs build and CI to pass on the pull request.
+3. Request review from another team member. `master` is protected, so the PR cannot be merged without approval.
+4. Second team member: review and, if ready, approve the pull request.
+5. First team member: merge `develop` into `master`.
+6. Wait for the docs build and CI to pass on `master`.
+
+### Build the final distribution files
+
+On your local machine, check out `master`, pull the changes, remove any files in `dist/`, and run `uv build` to build the distribution files for this release. They should be named for the new version.
+
+### Tag and Release
+
+1. When you are sure the package is ready, create a GitHub release with the tag `X.Y.Z` (binaries do not need to be attached).
+
+### Publish to PyPi
+
+1. Make sure that only the two files for this version are in `dist/`.
+2. Publish to PyPI: `uv publish --token <your token>` (or set `UV_PUBLISH_TOKEN` as an environment variable, then just run `uv publish`).   
+
+Alternatively, use twine: `python -m twine upload --repository opensoundscape dist/*`. If twine raises a `KeyError`, make sure you are using the twine installed in your active environment, update `pkginfo`, and if it is still broken try `twine==6.0.1`.
+
+### Clean-up
+
+Merge `master` into `develop`, so that `develop` is not listed as being "one commit behind" `master`. As long as nobody committed to `master` directly, the two branches are identical except for the merge commit from the PR.
+
+### First-time PyPI setup
+
+Each maintainer only needs to do this once.
+
+1. Log into the project-managing account on PyPI and create an API token. Name it after yourself and set its scope to just "Project: opensoundscape".
+2. To publish with `uv`, pass the token with `--token` or the `UV_PUBLISH_TOKEN` environment variable (add it to your `~/.zshenv` or equivalent). To publish with twine, install it (e.g. `uv tool install twine`) and add the following to `~/.pypirc`:
+
+```
+[distutils]
+  index-servers =
+    pypi
+    opensoundscape
+
+[pypi]
+  username = __token__
+  password = <PUT YOUR TOKEN HERE>
+
+[opensoundscape]
+  repository = https://upload.pypi.org/legacy/
+  username = __token__
+  password = <PUT YOUR TOKEN HERE>
+```

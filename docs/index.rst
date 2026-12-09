@@ -107,6 +107,7 @@ Suggested citation:
    :caption: Basic Tutorials
 
    tutorials/audio
+   tutorials/select_recordings
    tutorials/spectrogram
    tutorials/predict_with_cnn
    tutorials/songspace_agile_modeling
@@ -120,7 +121,6 @@ Suggested citation:
    tutorials/annotations
    tutorials/train_cnn
    tutorials/transfer_learning
-   tutorials/training_birdnet_and_perch
    tutorials/training_with_lightning
    tutorials/customize_cnn_training
    tutorials/preprocess_audio_dataset

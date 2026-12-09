@@ -374,15 +374,13 @@ def inspect(
 
         audio_b64 = base64.b64encode(wav_buf.getvalue()).decode()
 
-        cells.append(
-            f"""
+        cells.append(f"""
             <div class="cell">
                 <img src="data:image/png;base64,{img_b64}"
                      onclick="this.nextElementSibling.play()"/>
                 <audio src="data:audio/wav;base64,{audio_b64}"></audio>
             </div>
-            """
-        )
+            """)
 
     html = f"""
         <style>

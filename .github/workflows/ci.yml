@@ -29,10 +29,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: uv sync --locked
-      - name: Run pytest
-        run: uv run pytest -n auto --durations=15
       - name: Run black check
         run: uv run black . --check --diff
+      - name: Run pytest
+        run: uv run pytest -n auto --durations=15
       - name: Build package
         run: uv build
   test_macos:
