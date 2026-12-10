@@ -434,6 +434,8 @@ def get_duration(path):
 
     Uses soundfile; for files it cannot read, uses librosa (if installed).
     """
+    if isinstance(path, (str, os.PathLike)) and not os.path.exists(path):
+        raise FileNotFoundError(f"No such audio file: {path}")
     try:
         return soundfile.info(str(path)).duration
     except soundfile.LibsndfileError as exc:

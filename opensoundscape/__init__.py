@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from .audio import Audio
 from .spectrogram import Spectrogram, MelSpectrogram
 from .annotations import BoxedAnnotations, CategoricalLabels
+from .inference import FrozenBackboneClassifier, ONNXModel
 from .utils import set_seed
 from .signal_processing import ribbit
 from .sample_data import birds, birds_path
@@ -48,6 +49,7 @@ __all__ = [
     "load_model",
     "MLPClassifier",
     "SongSpace",
+    "FrozenBackboneClassifier",
     "ONNXModel",
     "Action",
     "SpectrogramPreprocessor",
@@ -81,17 +83,16 @@ _register_moved_module("opensoundscape.ribbit", "opensoundscape.signal_processin
 # warnings below only fire for modules that happened not to be imported yet.
 
 # advanced-API namespaces: lazy, no warning (reachable as opso.ml, etc.)
-_NAMESPACES = ("annotations", "ml", "preprocess", "localization")
+_NAMESPACES = ("annotations", "inference", "ml", "preprocess", "localization")
 
 # Static analyzers (Pylance, mypy) can't follow the lazy `__getattr__` below, so show
 # them the namespaces as ordinary imports. Never executed at runtime.
 # Keep in sync with _NAMESPACES (tests/test_public_api.py checks this).
 if _TYPE_CHECKING:
-    from . import annotations, ml, preprocess, localization
+    from . import annotations, inference, ml, preprocess, localization
     from .ml.cnn import SpectrogramClassifier, CNN, load_model
     from .ml.shallow_classifier import MLPClassifier
     from .ml.song_space import SongSpace
-    from .ml.onnx_model import ONNXModel
     from .preprocess.actions import Action
     from .preprocess.preprocessors import SpectrogramPreprocessor, AudioPreprocessor
     from .preprocess.utils import show_tensor
@@ -104,7 +105,6 @@ _LAZY_ML_NAMES = {
     "load_model": "opensoundscape.ml.cnn",
     "MLPClassifier": "opensoundscape.ml.shallow_classifier",
     "SongSpace": "opensoundscape.ml.song_space",
-    "ONNXModel": "opensoundscape.ml.onnx_model",
     "Action": "opensoundscape.preprocess.actions",
     "SpectrogramPreprocessor": "opensoundscape.preprocess.preprocessors",
     "AudioPreprocessor": "opensoundscape.preprocess.preprocessors",

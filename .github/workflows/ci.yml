@@ -50,7 +50,7 @@ jobs:
       - name: Install core dependencies only
         run: |
           uv sync --locked --no-dev
-          uv pip install pytest pytest-xdist crowsetta
+          uv pip install pytest pytest-xdist crowsetta onnx onnxruntime  # onnx: tests for torch-free inference
       - name: Check that torch is not installed
         run: "! uv run --no-sync python -c 'import torch'"
       - name: Run pytest

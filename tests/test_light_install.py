@@ -20,9 +20,10 @@ BLOCKED = [
 
 PRELUDE = textwrap.dedent(f"""
     import sys, importlib.abc
+    ALLOWED = []
 
     class _Blocker(importlib.abc.MetaPathFinder):
-        blocked = {BLOCKED!r}
+        blocked = [m for m in {BLOCKED!r} if m not in ALLOWED]
         def find_spec(self, name, path=None, target=None):
             if name.split(".")[0] in self.blocked:
                 raise ModuleNotFoundError(f"blocked for test: {{name}}", name=name)
@@ -35,9 +36,11 @@ PRELUDE = textwrap.dedent(f"""
 AUDIO_PATH = str(Path(__file__).parent / "audio" / "veryshort.wav")
 
 
-def run_blocked(code):
+def run_blocked(code, allow=()):
+    """run code in a fresh interpreter where the heavy packages (except `allow`) cannot be imported"""
+    prelude = PRELUDE.replace("ALLOWED = []", f"ALLOWED = {list(allow)!r}")
     r = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", PRELUDE + textwrap.dedent(code)],
+        [sys.executable, "-W", "ignore", "-c", prelude + textwrap.dedent(code)],
         capture_output=True,
         text=True,
     )
@@ -156,3 +159,41 @@ def test_ribbit_works_and_cwt_raises_helpful_error_without_pywavelets():
         else:
             raise AssertionError("cwt_peaks ran without pywt")
         """)
+
+
+def test_onnx_inference_with_head_without_heavy_packages(tmp_path):
+    """ONNXModel: predict, embed, attach a numpy head, save, and reload with no torch"""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import toy_onnx
+
+    onnx_path = tmp_path / "toy.onnx"
+    onnx_path.write_bytes(toy_onnx.make_toy_onnx_bytes())
+    out = run_blocked(
+        f"""
+        import numpy as np
+        import opensoundscape as opso
+        from opensoundscape import ONNXModel
+        from opensoundscape.inference import MLPHead
+
+        model = ONNXModel({str(onnx_path)!r})
+        scores = model.predict([{AUDIO_PATH!r}])
+        emb = model.embed([{AUDIO_PATH!r}])
+        assert scores.shape[1] == 3 and emb.shape[1] == 4
+
+        model.set_head(MLPHead([np.eye(4, 2)], [np.zeros(2)], classes=["p", "q"]))
+        model.save({str(tmp_path / "m.opso")!r})
+        loaded = ONNXModel.load({str(tmp_path / "m.opso")!r})
+        assert loaded.classes == ["p", "q"]
+        np.testing.assert_allclose(loaded.predict([{AUDIO_PATH!r}]).values, emb.values[:, :2], rtol=1e-6)
+        try:
+            loaded.fit_head(loaded.clip_df([{AUDIO_PATH!r}]).assign(a=1)[["a"]])
+        except ImportError as e:
+            assert "opensoundscape[ml]" in str(e)
+        else:
+            raise AssertionError("fit_head ran without torch")
+        print("ok")
+        """,
+        allow=["onnxruntime"],
+    )
+    assert "ok" in out

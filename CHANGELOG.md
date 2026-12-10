@@ -44,6 +44,15 @@ complete notes and lists of merged pull requests.
   and uncommon `Spectrogram.pcen()` arguments.
 - The `IPython`, `noisereduce`, `scikit-learn` (`BoxedAnnotations.train_test_split`), `PyWavelets`, `ipywidgets` and
   `plotly` packages are imported only when the feature that needs them is used.
+- **New `opensoundscape.inference`: frozen backbones with trainable heads, no PyTorch needed for inference.**
+  `FrozenBackboneClassifier` (also `opso.FrozenBackboneClassifier`) runs a frozen model on audio (`ONNXBackbone`,
+  `LiteRTBackbone`, or any function via `CallableBackbone`), with `predict`, `embed`, and `run` (multiple outputs)
+  returning DataFrames indexed like `SpectrogramClassifier.predict`. A classification head can be trained on the
+  embeddings with `fit_head` (uses PyTorch) and is then evaluated with numpy (`MLPHead`); `save`/`load` store backbone,
+  head and settings in one `.opso` file. See `docs/inference_design.md`.
+- **Behavior change:** `opso.ONNXModel` is now a `FrozenBackboneClassifier` and no longer needs torch.
+  It is no longer a `SpectrogramClassifier` (no `batch_forward`, `eval`, `train`, `.preprocessor`, hoplite methods);
+  `ONNXModel.from_spectrogram_classifier()` and the `ONNXModel(path)` constructor still work. New `LiteRTModel` for TFLite files.
 - Removed unused dependencies `Deprecated`, `llvmlite` and `numba` (no longer needed without librosa).
 - **torchaudio is no longer a dependency**, not even of the `ml` extra. `TorchSpectrogramPreprocessor` uses the new
   `opensoundscape.preprocess.actions.TorchSpectrogram`, `MelScale` and `TorchAmplitudeToDB`, which match

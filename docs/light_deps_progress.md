@@ -39,10 +39,10 @@ models (ONNX / TFLite) with a light dependency stack.
 | Parity tests `tests/test_dsp.py`; light-install tests `tests/test_light_install.py` | DONE (80 tests) |
 | Tests run without torch (conftest skips ML modules, per-test `importorskip`) | DONE |
 | CHANGELOG entry | DONE |
-| Full suite in dev env | DONE: 995 passed; with torchaudio blocked: 955 passed, 40 parity tests skipped. Core-only env (no torch): 480 passed, 119 skipped, 1 xdist-only flake (see ideas log) |
+| Full suite in dev env | DONE: 1010 passed (1009 + docs-coverage fix); torch-free env with onnx/onnxruntime: 502 passed, 122 skipped. Core-only env (no torch): 480 passed, 119 skipped, 1 xdist-only flake (see ideas log) |
 | CI: core-only job | TODO |
 | README / install docs: describe extras | TODO |
-| Light inference path (`opensoundscape.inference`: ONNX / TFLite without torch) | NOT STARTED |
+| Light inference: `opensoundscape.inference` (backbones, `MLPHead`, `AudioFrontend`, `FrozenBackboneClassifier`, `ONNXModel`, `LiteRTModel`); design in [inference_design.md](inference_design.md); `tests/test_inference.py` (21), `tests/test_onnx_model.py`, no-torch test in `test_light_install.py` | DONE (LiteRT only tested with a fake interpreter) |
 | Remove torchaudio from `ml`: `actions.TorchSpectrogram` / `MelScale` / `TorchAmplitudeToDB`, legacy JSON aliases, `tests/test_torch_transforms.py` (34 tests) | DONE (commit following `4d137f8`) |
 
 ## Implemented changes
@@ -125,5 +125,5 @@ of fixed overhead; scripts used for these numbers were ad hoc (not committed).
 1. Add the core-only CI job (`uv sync --locked --no-dev`, install pytest + crowsetta, run the suite; ML test modules skip).
 2. README and `docs/installation/*.md`: explain `[ml]` and the other extras, Colab note.
 3. Run the notebook CI locally for tutorials that use only the core.
-4. Decide on the light inference module (see ideas log).
+4. Answer the open questions in `inference_design.md`; test `LiteRTBackbone` against a real .tflite (e.g. Perch v2); port BMZ models to the new class.
 5. Add a `crowsetta` extra; consider `pandas>=3` support so the cap can be lifted.

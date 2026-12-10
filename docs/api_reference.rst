@@ -46,6 +46,10 @@ Models
    :members:
    :show-inheritance:
 
+.. autoclass:: FrozenBackboneClassifier
+   :members:
+   :show-inheritance:
+
 .. autoclass:: ONNXModel
    :members:
    :show-inheritance:

@@ -19,7 +19,8 @@ needs_ml = pytest.mark.skipif(
 
 TIER1 = [
     "Audio", "Spectrogram", "MelSpectrogram", "SpectrogramClassifier", "CNN",
-    "load_model", "MLPClassifier", "SongSpace", "ONNXModel", "Action",
+    "load_model", "MLPClassifier", "SongSpace", "FrozenBackboneClassifier",
+    "ONNXModel", "Action",
     "SpectrogramPreprocessor", "AudioPreprocessor", "BoxedAnnotations",
     "CategoricalLabels", "set_seed", "show_tensor", "birds", "birds_path",
     "inspect", "explore_features", "explore_histogram", "ribbit", "__version__",
@@ -51,7 +52,7 @@ def test_tier1_names_resolve(name):
 
 def test_dir_lists_tier1_and_namespaces_only():
     assert set(dir(opso)) == set(TIER1) | {
-        "annotations", "ml", "preprocess", "localization",
+        "annotations", "inference", "ml", "preprocess", "localization",
     }  # fmt: skip
 
 

@@ -23,9 +23,9 @@ broad speculation. Add dated entries; strike through or delete when addressed.
 
 ## Dependencies and packaging
 
-- **Light inference module** (`opensoundscape.inference` or similar): Audio -> Spectrogram -> `to_image(np)` ->
-  onnxruntime / `ai-edge-litert` -> scores DataFrame, with preprocessing config stored as JSON next to the model file.
-  `ONNXModel` currently subclasses `SpectrogramClassifier`, so it needs torch.
+- ~~**Light inference module**~~ (done: `opensoundscape.inference`, see inference_design.md). Follow-ups: hoplite
+  functions as free functions over any `.embed()` object, evaluation helpers for DataFrame scores, head-training
+  augmentation variants, serializable `AudioFrontend` steps, and a deprecation/adapter story for BMZ.
 - ~~**Drop torchaudio from `ml`**~~ (done, see light_deps_progress.md). Remaining from that area:
   `scipy_legacy_spectrogram` still imports torch and scikit-image at top level; pickled models containing torchaudio
   transform objects still need torchaudio to unpickle.
@@ -69,3 +69,16 @@ broad speculation. Add dated entries; strike through or delete when addressed.
   notebook job for the audio/spectrogram/annotation tutorials.
 - Add a benchmark script under `scripts/` (parity and 1-hour speed tests were ad hoc) and optionally a CI smoke check
   for memory use of long-audio spectrograms.
+
+## Added during the inference work
+
+- Split `preprocess.actions` (imports torch at module level) into an audio-only core and a torch part, so the
+  `Action`/preprocessor machinery (`AudioPreprocessor`, `AudioClipLoader`, `AudioTrim`) could back `AudioFrontend`
+  instead of duplicating its steps.
+- `SpectrogramClassifier` is a 3000-line class mixing preprocessing, dataloading, training, evaluation, CAMs,
+  hoplite, and ONNX export. Candidate split: a small prediction/embedding core shared with `FrozenBackboneClassifier`,
+  training as a separate object, hoplite/evaluation as free functions.
+- `FrozenBackboneClassifier.fit_head` embeds with the frozen backbone once; support cached embeddings and an
+  `n_augmentation_variants` option (BMZ had one), and an `MLPClassifier`-free head interface (any callable).
+- `.opso` bundles embed the backbone file; consider an option to reference external model paths for very large
+  backbones, and a hash/version check for the backbone file.
