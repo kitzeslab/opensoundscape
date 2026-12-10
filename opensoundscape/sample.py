@@ -22,8 +22,8 @@ class Sample:
 class AudioSample(Sample):
     """A class containing information about a single audio sample
 
-    self.preprocessing_exception is intialized as None and will contain
-    the exception raised during preprocessing if any exception occurs
+    If preprocessing fails and errors are not raised (see AudioFileDataset's raise_errors),
+    self.data is None and self.preprocessing_exception is a str describing the error
 
     """
 
@@ -53,6 +53,7 @@ class AudioSample(Sample):
         self.trace = trace
         self.sample_rate = sample_rate
         self.preprocessing_exception = None
+        self.key = None  # index value of this sample in AudioFileDataset.label_df
 
         # to begin with, set the data to source
         # the data will be updated, so make a copy

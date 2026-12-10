@@ -9,6 +9,45 @@ Entries for v0.13.2 and earlier were backfilled (in condensed form) from the
 [GitHub releases](https://github.com/kitzeslab/opensoundscape/releases); see those pages for
 complete notes and lists of merged pull requests.
 
+## [Unreleased]
+
+### Changed
+
+- **Behavior change:** handling of audio samples that fail to preprocess:
+  - `SafeAudioDataloader` now drops failed samples by default and tops up batches with
+    subsequent samples. Code that iterates over the dataloader does not need to handle
+    failed samples, but must not assume that the Nth sample is the Nth row of the dataset's
+    `label_df` (instead, use `sample.key`). Use `SafeAudioDataloader(..., keep_invalid_samples=True)` to receive failed samples (with `.data=None`).
+  - `predict()` and `embed()` still return one row per sample, with `nan` for failed samples.
+    Training drops failed samples, rather than replacing them with other samples.
+    `generate_samples()` and `generate_cams()` omit them.
+  - The invalid samples returned by `predict(return_invalid_samples=True)` and saved to
+    `invalid_samples_log` now have an `error` column.
+- `AudioFileDataset` has a new argument, `raise_errors`. If False, returns failed samples with
+  `.data=None`.
+
+### Deprecated
+
+- `SafeAudioDataloader` argument `invalid_sample_behavior`: use `raise_errors`
+- `dataloader.dataset.dataset`: use `dataloader.dataset`, which is now an `AudioFileDataset`
+
+### Removed
+
+- `opensoundscape.ml.safe_dataset.SafeDataset`. `dataloader.dataset.report()` is now
+  `dataloader.report()`, and `AudioSample.is_alternative` is no longer set.
+
+### Fixed
+
+- Samples that failed to preprocess could receive scores from a copy of another sample's audio,
+  in models whose preprocessors do not produce a Tensor.
+- Prediction no longer raises an error if the first sample (for each dataloader worker) fails
+  to preprocess.
+- Samples that fail to preprocess are no longer inserted to a Hoplite database, or used to compute
+  validation metrics, fit classifiers on embeddings, or search for similar samples.
+- Invalid samples are now reported when using `num_workers>0`.
+- `predict_with_trainer()` ignored the arguments for clip overlap and augmentation, raising an
+  error when using overlapping clips.
+
 ## [v0.13.4]
 
 >Note: v0.13.3 was yanked from PyPI because its distributables were broken due to a gitignored module. It was otherwise equivalent to v0.13.4.
