@@ -33,7 +33,9 @@ pre = SpectrogramPreprocessor(sample_duration=2.0, sample_rate=22050)
 pre.save_json(out / f"preprocessor_v{opso.__version__}.json")
 
 # a legacy-spectrogram preprocessor (exercises scipy_legacy_spectrogram paths)
-pre_legacy = SpectrogramPreprocessor(sample_duration=2.0, sample_rate=22050, use_legacy_spectrogram=True)
+pre_legacy = SpectrogramPreprocessor(
+    sample_duration=2.0, sample_rate=22050, use_legacy_spectrogram=True
+)
 pre_legacy.save_json(out / f"preprocessor_legacy_spectrogram_v{opso.__version__}.json")
 
 # ground truth for sanity checks

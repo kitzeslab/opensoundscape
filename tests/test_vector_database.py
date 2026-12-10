@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+pytest.importorskip("ml_collections")
+
 from opensoundscape import vector_database
 
 

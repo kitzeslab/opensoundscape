@@ -42,18 +42,14 @@ def expected():
 def test_load_unpickled_model(expected):
     m = load_model(FIXTURES / f"model_{V}.model", device="cpu")
     assert list(m.classes) == expected["classes"]
-    out = m.predict(
-        [opso.birds_path], overlap_fraction=0, batch_size=1, num_workers=0
-    )
+    out = m.predict([opso.birds_path], overlap_fraction=0, batch_size=1, num_workers=0)
     assert out.shape[1] == len(expected["classes"])
 
 
 def test_load_pickled_model(expected):
     m = load_model(FIXTURES / f"model_{V}_pickled.model", device="cpu")
     assert list(m.classes) == expected["classes"]
-    out = m.predict(
-        [opso.birds_path], overlap_fraction=0, batch_size=1, num_workers=0
-    )
+    out = m.predict([opso.birds_path], overlap_fraction=0, batch_size=1, num_workers=0)
     assert out.shape[1] == len(expected["classes"])
 
 

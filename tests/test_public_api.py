@@ -4,12 +4,18 @@ Behavior that depends on which modules are already imported is checked in fresh
 subprocesses, since pytest itself imports most of the package.
 """
 
+import importlib.util
 import subprocess
 import sys
 
 import pytest
 
 import opensoundscape as opso
+
+needs_ml = pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None,
+    reason="requires the machine learning extra: pip install opensoundscape[ml]",
+)
 
 TIER1 = [
     "Audio", "Spectrogram", "MelSpectrogram", "SpectrogramClassifier", "CNN",
@@ -35,7 +41,10 @@ def test_tier1_all_is_exactly_the_documented_list():
     assert sorted(opso.__all__) == sorted(TIER1)
 
 
-@pytest.mark.parametrize("name", TIER1)
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=needs_ml) if n in opso._LAZY_ML_NAMES else n for n in TIER1],
+)
 def test_tier1_names_resolve(name):
     assert hasattr(opso, name)
 
@@ -46,6 +55,7 @@ def test_dir_lists_tier1_and_namespaces_only():
     }  # fmt: skip
 
 
+@needs_ml
 def test_namespaces_do_not_warn():
     err = _run(
         "import opensoundscape as o; o.ml.cnn; o.preprocess.actions;"
@@ -61,12 +71,14 @@ def test_namespaces_do_not_warn():
         "show_tensor_grid", "annotate", "SpatialEvent", "SynchronizedRecorderArray",
     ],
 )  # fmt: skip
+@needs_ml
 def test_demoted_names_still_work_with_one_warning(name):
     err = _run(f"from opensoundscape import {name}")
     assert err.count("DeprecationWarning") == 1
     assert f"opensoundscape.{name}" in err
 
 
+@needs_ml
 def test_import_module_via_from_import_does_not_warn():
     err = _run(
         "from opensoundscape import data_selection, metrics, signal_processing as sp"
@@ -83,6 +95,7 @@ def test_import_module_via_from_import_does_not_warn():
         ("opensoundscape.logging", "opensoundscape._logging"),
     ],
 )
+@needs_ml
 def test_old_module_paths_alias_private_modules(old, new):
     err = _run(
         f"import importlib, sys; m = importlib.import_module('{old}');"
@@ -99,6 +112,7 @@ def test_moved_helper_names_forward_with_warning():
     assert "DeprecationWarning" in err
 
 
+@needs_ml
 def test_import_has_no_global_sharing_strategy_side_effect():
     import torch.multiprocessing as tm
 
@@ -116,6 +130,7 @@ def test_import_has_no_global_sharing_strategy_side_effect():
     assert out.stdout.strip() == "ok", out.stderr
 
 
+@needs_ml
 def test_dataloader_creation_sets_sharing_strategy():
     import torch.multiprocessing as tm
 
@@ -140,12 +155,15 @@ def _type_checking_names(module):
     return names
 
 
+@needs_ml
 def test_type_checking_blocks_match_lazy_names():
     """static-analysis imports (for IDE autocomplete) must mirror the lazy names"""
     import opensoundscape.ml as ml
     import opensoundscape.preprocess as preprocess
 
-    assert _type_checking_names(opso) == set(opso._NAMESPACES)
+    assert _type_checking_names(opso) == set(opso._NAMESPACES) | set(
+        opso._LAZY_ML_NAMES
+    )
     for mod in (ml, preprocess):
         assert _type_checking_names(mod) == set(mod._EXPORTS) | set(mod._SUBMODULES)
 

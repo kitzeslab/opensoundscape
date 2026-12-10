@@ -16,51 +16,56 @@ authors = [
   { name = "Santiago Ruiz-Guzman" },
   { name = "Justin Kitzes", email = "justin.kitzes@pitt.edu" },
 ]
+# Core dependencies: audio, spectrograms, annotations, localization and RIBBIT
+# (no torch needed). Machine learning, notebook widgets, etc. are optional extras below.
 dependencies = [
   "numpy>2.0",
-  "librosa>=0.11.0",
-  "torch>=2.8.0",
-  "torchaudio>=2.8.0",
-  "torchvision>=0.15.1",
-  "pandas>=1.3",
-  "matplotlib>=3.9.4",
-  "scikit-image>=0.17.2",
-  "numba>=0.57.0",
-  "scikit-learn>=0.24.2",
-  "pywavelets>=1.2.0",
-  "Deprecated>=1.2.13,<2",
+  "scipy>=1.15",
+  # pandas 3 changes None->NaN in string columns, which BoxedAnnotations does not handle yet
+  "pandas>=1.3,<3",
   "soundfile>=0.13.1",
-  "wandb>=0.17.0",
+  "soxr>=0.5.0",
+  "matplotlib>=3.9.4",
   "pillow>=12.3.0",
   "joblib>=1.2.0",
   "aru-metadata-parser>=1.0.0",
-  "tqdm>=4.67.3",
-  "noisereduce>=3.0.2",
-  "lightning>=2.6.6",
-  "scipy>=1.15",
-  "llvmlite>=0.44.0",
-  "ipython>=7.34.0",
-  "huggingface_hub>=0.30",
+  "pytz",
 ]
 
-# optional dependencies (install with `pip install opensoundscape[viz]` etc.)
+# optional dependencies (install with `pip install opensoundscape[ml]` etc.)
 [project.optional-dependencies]
-viz = ["ipywidgets>=8.1.8", "plotly>=6.6.0", "anywidget>=0.9.0"]
-tensorflow = ["tensorflow==2.20.0", "tensorflow-hub>=0.14.0", "keras>=3.12.0"]
+# train and run PyTorch models (SpectrogramClassifier/CNN, Lightning, preprocessing pipelines)
+ml = [
+  "torch>=2.8.0",
+  "torchaudio>=2.8.0",
+  "torchvision>=0.15.1",
+  "lightning>=2.6.6",
+  "scikit-learn>=0.24.2",
+  "scikit-image>=0.17.2",
+  "wandb>=0.17.0",
+  "tqdm>=4.67.3",
+  "huggingface_hub>=0.30",
+  "pywavelets>=1.2.0",
+  "noisereduce>=3.0.2",
+]
+# wavelet-based detectors (opensoundscape.signal_processing.cwt_peaks)
+ribbit = ["pywavelets>=1.2.0"]
+denoise = ["noisereduce>=3.0.2"]
+# Jupyter display of audio, interactive widgets and plots
+notebook = ["ipython>=7.34.0", "ipywidgets>=8.1.8", "plotly>=6.6.0", "anywidget>=0.9.0"]
+# alternative librosa-based loading/resampling (rarely needed; audioread fallback for exotic
+# formats, non-soxr resample types, and uncommon librosa.pcen arguments)
+librosa = ["librosa>=0.11.0"]
+# lightweight inference with exported models (no torch required)
 onnx = ["onnx>=1.22.0", "onnxruntime>=1.23.2", "onnxscript>=0.5.4"]
+tflite = ["ai-edge-litert"]
+tensorflow = ["tensorflow==2.20.0", "tensorflow-hub>=0.14.0", "keras>=3.12.0"]
 hoplite = ["perch-hoplite>=1.0.1"]
 grad-cam = ["grad-cam>=1.5.0"]
+# the "viz" extra was renamed "notebook"; kept for compatibility
+viz = ["ipywidgets>=8.1.8", "plotly>=6.6.0", "anywidget>=0.9.0"]
 all = [
-  "ipywidgets>=8.1.8",
-  "plotly>=6.6.0",
-  "anywidget>=0.9.0",
-  "tensorflow==2.20.0",
-  "tensorflow-hub>=0.14.0",
-  "onnx>=1.22.0",
-  "onnxruntime>=1.23.2",
-  "onnxscript>=0.5.4",
-  "perch-hoplite>=1.0.1",
-  "grad-cam>=1.5.0",
+  "opensoundscape[ml,notebook,librosa,onnx,tflite,tensorflow,hoplite,grad-cam]",
 ]
 
 [project.urls]
@@ -73,6 +78,8 @@ build_docs = "opensoundscape.console:build_docs"
 
 [dependency-groups]
 dev = [
+  # the full test suite and docs need the optional extras
+  "opensoundscape[ml,notebook,ribbit,denoise,librosa]",
   "ipykernel>=5.2.0",
   "jupyterlab>=4.5.10",
   "black==26.10.1",

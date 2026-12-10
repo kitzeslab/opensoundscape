@@ -9,12 +9,22 @@ import warnings
 import numpy as np
 import pandas as pd
 import scipy
-import pywt
-import matplotlib.pyplot as plt
-import pywt
-import torch
+import scipy.fft
+import scipy.signal
 
 from opensoundscape.utils import inrange, generate_clip_times_df
+
+
+def _import_pywt():
+    """import PyWavelets, which is only needed for wavelet-based functions (e.g. RIBBIT)"""
+    try:
+        import pywt
+    except ImportError as exc:
+        raise ImportError(
+            "This function requires the optional dependency PyWavelets; "
+            "install it with `pip install pywavelets` or `pip install opensoundscape[ribbit]`"
+        ) from exc
+    return pywt
 
 
 def frequency2scale(frequency, wavelet, sample_rate):
@@ -33,6 +43,7 @@ def frequency2scale(frequency, wavelet, sample_rate):
     rather than frequency in Hz (cycles/second). In other words,
     freuquency_hz = pywt.scale2frequency(w,scale)*sr.
     """
+    pywt = _import_pywt()
     # get center frequency of this wavelet
     center_freq = pywt.central_frequency(wavelet)
 
@@ -79,6 +90,7 @@ def cwt_peaks(
     ## create cwt feature ##
 
     cwt_scale = frequency2scale(center_frequency, wavelet, audio.sample_rate)
+    pywt = _import_pywt()
     x, _ = pywt.cwt(
         audio.samples, cwt_scale, wavelet, sampling_period=1 / audio.sample_rate
     )
@@ -112,6 +124,8 @@ def cwt_peaks(
     ## plotting ##
 
     if plot:
+        import matplotlib.pyplot as plt
+
         # plot cwt signal and detected peaks
         plt.plot(t, x)
         plt.scatter(peak_times, peak_levels, c="red")
@@ -368,6 +382,8 @@ def detect_peak_sequence_cwt(
         )
 
         if plot:
+            import matplotlib.pyplot as plt
+
             print(f"detected peaks and sequences for window {window_idx+1}")
             y = [peak_t[i + 1] - peak_t[i] for i in range(len(peak_t) - 1)]
             plt.scatter(peak_t[:-1], y, label="all detected peaks")
@@ -513,14 +529,14 @@ def gcc(
     The Generalized Correlation Method for Estimation of Time Delay. IEEE Trans. Acoust. Speech Signal Process, 24, 320-327.
     http://dx.doi.org/10.1109/TASSP.1976.1162830
     """
-    # using torch speeds up our performance
-    x = torch.Tensor(x)
-    y = torch.Tensor(y)
+    # compute in float32 (faster, less memory than float64, precise enough for delay estimation)
+    x = np.asarray(x, dtype=np.float32)
+    y = np.asarray(y, dtype=np.float32)
 
     if cc_filter == "cc_norm":
         # zero - center the signals
-        x = x - torch.mean(x)
-        y = y - torch.mean(y)
+        x = x - np.mean(x)
+        y = y - np.mean(y)
 
     # pad the fft shape for "full" cross correlation of both signals
     n = x.shape[0] + y.shape[0] - 1
@@ -531,17 +547,17 @@ def gcc(
     n_fast = scipy.fft.next_fast_len(n, real=True)
 
     # Take the real Fast Fourier Transform of the signals
-    X = torch.fft.rfft(x, n=n_fast)
-    Y = torch.fft.rfft(y, n=n_fast)
+    X = scipy.fft.rfft(x, n=n_fast)
+    Y = scipy.fft.rfft(y, n=n_fast)
 
     # remove frequency content outside range of interest here
     # freqs = dict(fft_freqs:indices)
     if frequency_range is not None:
         assert sample_rate is not None, "must pass sample_rate to use bandpass_range"
-        freqs = torch.fft.rfftfreq(n_fast, 1 / sample_rate)
+        freqs = scipy.fft.rfftfreq(n_fast, 1 / sample_rate)
         if frequency_range[0] is not None:
             # find index of fft closest to lower frequency bound
-            low_f_idx = torch.argmin(torch.abs(freqs - frequency_range[0]))
+            low_f_idx = np.argmin(np.abs(freqs - frequency_range[0]))
             # remove frequency content _below_ this index, not including it
             X[0:low_f_idx] = 0
         if frequency_range[1] is not None:
@@ -549,32 +565,32 @@ def gcc(
             high_f_index = (
                 None
                 if frequency_range[1] is None
-                else torch.argmin(torch.abs(freqs - frequency_range[1]))
+                else np.argmin(np.abs(freqs - frequency_range[1]))
             )
             # remove frequency content _above_ this index, not including it
             X[high_f_index + 1 :] = 0
 
     # multiply one by the complex conjugate of the other
-    Gxy = X * torch.conj(Y)
+    Gxy = X * np.conj(Y)
 
     # Apply the filter in the fourier domain
     if cc_filter == "phat":
-        phi = 1 / (torch.abs(Gxy) + epsilon)
+        phi = 1 / (np.abs(Gxy) + epsilon)
 
     elif cc_filter == "roth":
-        phi = 1 / (X * torch.conj(X) + epsilon)
+        phi = 1 / (X * np.conj(X) + epsilon)
 
     elif cc_filter == "scot":
-        Gxx = X * torch.conj(X)
-        Gyy = Y * torch.conj(Y)
-        phi = 1 / (torch.sqrt(Gxx * Gyy) + epsilon)
+        Gxx = X * np.conj(X)
+        Gyy = Y * np.conj(Y)
+        phi = 1 / (np.sqrt(Gxx * Gyy) + epsilon)
 
     elif cc_filter == "ht":
-        Gxx = X * torch.conj(X)
-        Gyy = Y * torch.conj(Y)
-        gamma_xy = Gxy / (torch.sqrt(Gxx * Gyy) + epsilon)
-        coherence = torch.abs(gamma_xy) ** 2
-        phi = coherence / (torch.abs(Gxy) * (1 - coherence) + epsilon)
+        Gxx = X * np.conj(X)
+        Gyy = Y * np.conj(Y)
+        gamma_xy = Gxy / (np.sqrt(Gxx * Gyy) + epsilon)
+        coherence = np.abs(gamma_xy) ** 2
+        phi = coherence / (np.abs(Gxy) * (1 - coherence) + epsilon)
     elif cc_filter == "cc" or cc_filter == "cc_norm":
         phi = 1.0
 
@@ -583,20 +599,20 @@ def gcc(
             "Unsupported cc_filter. Must be one of: 'phat', 'roth', 'ht', 'scot', 'cc', 'cc_norm'"
         )
     # Inverse FFT to get the GCC
-    cc = torch.fft.irfft(Gxy * phi, n_fast)
+    cc = scipy.fft.irfft(Gxy * phi, n_fast)
 
     # reorder the cross-correlation coefficients, trimming out padded regions
     # order of outputs matches torch.correlate and scipy.signal.correlate
-    cc = torch.concatenate((cc[-y.shape[0] + 1 :], cc[: x.shape[0]]))
+    cc = np.concatenate((cc[-y.shape[0] + 1 :], cc[: x.shape[0]]))
 
     # normalize the cross-correlation coefficients if using cc_norm
     # this normalizes both by length and amplitude
     if cc_filter == "cc_norm":
         cc = cc / (
-            torch.linalg.vector_norm(x) * torch.linalg.vector_norm(y)
+            np.linalg.norm(x) * np.linalg.norm(y)
         )  # implicitly assumes mean of x and y are 0
 
-    return cc.numpy()
+    return cc
 
 
 def tdoa(

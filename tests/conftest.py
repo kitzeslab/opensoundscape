@@ -12,7 +12,29 @@ import os
 import urllib.request
 
 import pytest
-import torch
+
+try:  # the core (audio, spectrograms, annotations) works without torch
+    import torch
+except ImportError:  # pragma: no cover
+    torch = None
+
+
+# test modules for the machine learning stack (`pip install opensoundscape[ml]`); they are not
+# collected when torch is not installed, so the core can be tested in a lightweight environment
+ML_TEST_MODULES = [
+    "test_actions.py", "test_base_model.py", "test_cam.py", "test_cnn.py",
+    "test_cnn_architectures.py", "test_dataloaders.py", "test_datasets.py",
+    "test_export.py", "test_img_augment.py", "test_lightning.py", "test_logging.py",
+    "test_loss.py", "test_ml_utils.py", "test_onnx_model.py", "test_preprocess_utils.py",
+    "test_preprocessors.py", "test_safe_dataset.py", "test_serialization_compat.py",
+    "test_shallow_classifier.py", "test_song_space.py",
+]  # fmt: skip
+
+
+def pytest_ignore_collect(collection_path, config):
+    if torch is None and collection_path.name in ML_TEST_MODULES:
+        return True
+    return None
 
 
 @pytest.fixture(autouse=True)
@@ -22,8 +44,10 @@ def _optionally_force_cpu_device(request, monkeypatch):
     CNN picks cuda/mps automatically if present; this makes a local run match
     cpu-only CI. Tests marked ``gpu`` always use the default accelerator.
     """
-    if os.environ.get("OPSO_TEST_FORCE_CPU") and (
-        request.node.get_closest_marker("gpu") is None
+    if (
+        torch is not None
+        and os.environ.get("OPSO_TEST_FORCE_CPU")
+        and (request.node.get_closest_marker("gpu") is None)
     ):
         from opensoundscape.ml import cnn
 
@@ -48,7 +72,8 @@ def _block_network(request, monkeypatch):
             "Use arch_weights=None / weights=None, or mock the download."
         )
 
-    monkeypatch.setattr(torch.hub, "load_state_dict_from_url", _blocked)
+    if torch is not None:
+        monkeypatch.setattr(torch.hub, "load_state_dict_from_url", _blocked)
     try:
         import torchvision.models._api as tv_api
 

@@ -1309,18 +1309,6 @@ wheels = [
 ]
 
 [[package]]
-name = "deprecated"
-version = "1.3.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "wrapt" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/49/85/12f0a49a7c4ffb70572b6c2ef13c90c88fd190debda93b23f026b25f9634/deprecated-1.3.1.tar.gz", hash = "sha256:b1b50e0ff0c1fddaa5708a2c6b0a6588bb09b892825ab2b214ac9ea9d92a5223", size = 2932523, upload-time = "2025-10-30T08:19:02.757Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/84/d0/205d54408c08b13550c733c4b85429e7ead111c7f0014309637425520a9a/deprecated-1.3.1-py2.py3-none-any.whl", hash = "sha256:597bfef186b6f60181535a29fbe44865ce137a5079f295b479886c82729d5f3f", size = 11298, upload-time = "2025-10-30T08:19:00.758Z" },
-]
-
-[[package]]
 name = "distlib"
 version = "0.4.4"
 source = { registry = "https://pypi.org/simple" }
@@ -4669,24 +4657,43 @@ name = "opensoundscape"
 source = { editable = "." }
 dependencies = [
     { name = "aru-metadata-parser" },
-    { name = "deprecated" },
-    { name = "huggingface-hub" },
-    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "joblib" },
-    { name = "librosa" },
-    { name = "lightning" },
-    { name = "llvmlite" },
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "noisereduce" },
-    { name = "numba" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pandas" },
     { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "pytz" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "soundfile" },
+    { name = "soxr" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "ai-edge-litert" },
+    { name = "anywidget" },
+    { name = "grad-cam" },
+    { name = "huggingface-hub" },
+    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "ipywidgets" },
+    { name = "keras", version = "3.12.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "keras", version = "3.15.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "librosa" },
+    { name = "lightning" },
+    { name = "noisereduce" },
+    { name = "onnx" },
+    { name = "onnxruntime", version = "1.24.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "onnxscript" },
+    { name = "perch-hoplite" },
+    { name = "plotly" },
     { name = "pywavelets", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "pywavelets", version = "1.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "pywavelets", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -4694,10 +4701,8 @@ dependencies = [
     { name = "scikit-image", version = "0.26.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "scikit-learn", version = "1.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "soundfile" },
+    { name = "tensorflow" },
+    { name = "tensorflow-hub" },
     { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "torchaudio" },
@@ -4705,20 +4710,8 @@ dependencies = [
     { name = "tqdm" },
     { name = "wandb" },
 ]
-
-[package.optional-dependencies]
-all = [
-    { name = "anywidget" },
-    { name = "grad-cam" },
-    { name = "ipywidgets" },
-    { name = "onnx" },
-    { name = "onnxruntime", version = "1.24.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "onnxscript" },
-    { name = "perch-hoplite" },
-    { name = "plotly" },
-    { name = "tensorflow" },
-    { name = "tensorflow-hub" },
+denoise = [
+    { name = "noisereduce" },
 ]
 grad-cam = [
     { name = "grad-cam" },
@@ -4726,17 +4719,53 @@ grad-cam = [
 hoplite = [
     { name = "perch-hoplite" },
 ]
+librosa = [
+    { name = "librosa" },
+]
+ml = [
+    { name = "huggingface-hub" },
+    { name = "lightning" },
+    { name = "noisereduce" },
+    { name = "pywavelets", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pywavelets", version = "1.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "pywavelets", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "scikit-image", version = "0.25.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scikit-image", version = "0.26.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "scikit-learn", version = "1.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "torchaudio" },
+    { name = "torchvision" },
+    { name = "tqdm" },
+    { name = "wandb" },
+]
+notebook = [
+    { name = "anywidget" },
+    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "ipywidgets" },
+    { name = "plotly" },
+]
 onnx = [
     { name = "onnx" },
     { name = "onnxruntime", version = "1.24.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "onnxscript" },
 ]
+ribbit = [
+    { name = "pywavelets", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pywavelets", version = "1.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "pywavelets", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
 tensorflow = [
     { name = "keras", version = "3.12.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "keras", version = "3.15.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "tensorflow" },
     { name = "tensorflow-hub" },
+]
+tflite = [
+    { name = "ai-edge-litert" },
 ]
 viz = [
     { name = "anywidget" },
@@ -4767,6 +4796,7 @@ dev = [
     { name = "onnxruntime", version = "1.24.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "onnxscript" },
+    { name = "opensoundscape", extra = ["denoise", "librosa", "ml", "notebook", "ribbit"] },
     { name = "perch-hoplite" },
     { name = "plotly" },
     { name = "pre-commit", version = "4.6.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -4784,24 +4814,32 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ai-edge-litert", marker = "extra == 'all'" },
+    { name = "ai-edge-litert", marker = "extra == 'tflite'" },
     { name = "anywidget", marker = "extra == 'all'", specifier = ">=0.9.0" },
+    { name = "anywidget", marker = "extra == 'notebook'", specifier = ">=0.9.0" },
     { name = "anywidget", marker = "extra == 'viz'", specifier = ">=0.9.0" },
     { name = "aru-metadata-parser", specifier = ">=1.0.0" },
-    { name = "deprecated", specifier = ">=1.2.13,<2" },
     { name = "grad-cam", marker = "extra == 'all'", specifier = ">=1.5.0" },
     { name = "grad-cam", marker = "extra == 'grad-cam'", specifier = ">=1.5.0" },
-    { name = "huggingface-hub", specifier = ">=0.30" },
-    { name = "ipython", specifier = ">=7.34.0" },
+    { name = "huggingface-hub", marker = "extra == 'all'", specifier = ">=0.30" },
+    { name = "huggingface-hub", marker = "extra == 'ml'", specifier = ">=0.30" },
+    { name = "ipython", marker = "extra == 'all'", specifier = ">=7.34.0" },
+    { name = "ipython", marker = "extra == 'notebook'", specifier = ">=7.34.0" },
     { name = "ipywidgets", marker = "extra == 'all'", specifier = ">=8.1.8" },
+    { name = "ipywidgets", marker = "extra == 'notebook'", specifier = ">=8.1.8" },
     { name = "ipywidgets", marker = "extra == 'viz'", specifier = ">=8.1.8" },
     { name = "joblib", specifier = ">=1.2.0" },
+    { name = "keras", marker = "extra == 'all'", specifier = ">=3.12.0" },
     { name = "keras", marker = "extra == 'tensorflow'", specifier = ">=3.12.0" },
-    { name = "librosa", specifier = ">=0.11.0" },
-    { name = "lightning", specifier = ">=2.6.6" },
-    { name = "llvmlite", specifier = ">=0.44.0" },
+    { name = "librosa", marker = "extra == 'all'", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "extra == 'librosa'", specifier = ">=0.11.0" },
+    { name = "lightning", marker = "extra == 'all'", specifier = ">=2.6.6" },
+    { name = "lightning", marker = "extra == 'ml'", specifier = ">=2.6.6" },
     { name = "matplotlib", specifier = ">=3.9.4" },
-    { name = "noisereduce", specifier = ">=3.0.2" },
-    { name = "numba", specifier = ">=0.57.0" },
+    { name = "noisereduce", marker = "extra == 'all'", specifier = ">=3.0.2" },
+    { name = "noisereduce", marker = "extra == 'denoise'", specifier = ">=3.0.2" },
+    { name = "noisereduce", marker = "extra == 'ml'", specifier = ">=3.0.2" },
     { name = "numpy", specifier = ">2.0" },
     { name = "onnx", marker = "extra == 'all'", specifier = ">=1.22.0" },
     { name = "onnx", marker = "extra == 'onnx'", specifier = ">=1.22.0" },
@@ -4809,28 +4847,40 @@ requires-dist = [
     { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.23.2" },
     { name = "onnxscript", marker = "extra == 'all'", specifier = ">=0.5.4" },
     { name = "onnxscript", marker = "extra == 'onnx'", specifier = ">=0.5.4" },
-    { name = "pandas", specifier = ">=1.3" },
+    { name = "pandas", specifier = ">=1.3,<3" },
     { name = "perch-hoplite", marker = "extra == 'all'", specifier = ">=1.0.1" },
     { name = "perch-hoplite", marker = "extra == 'hoplite'", specifier = ">=1.0.1" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "plotly", marker = "extra == 'all'", specifier = ">=6.6.0" },
+    { name = "plotly", marker = "extra == 'notebook'", specifier = ">=6.6.0" },
     { name = "plotly", marker = "extra == 'viz'", specifier = ">=6.6.0" },
-    { name = "pywavelets", specifier = ">=1.2.0" },
-    { name = "scikit-image", specifier = ">=0.17.2" },
-    { name = "scikit-learn", specifier = ">=0.24.2" },
+    { name = "pytz" },
+    { name = "pywavelets", marker = "extra == 'all'", specifier = ">=1.2.0" },
+    { name = "pywavelets", marker = "extra == 'ml'", specifier = ">=1.2.0" },
+    { name = "pywavelets", marker = "extra == 'ribbit'", specifier = ">=1.2.0" },
+    { name = "scikit-image", marker = "extra == 'all'", specifier = ">=0.17.2" },
+    { name = "scikit-image", marker = "extra == 'ml'", specifier = ">=0.17.2" },
+    { name = "scikit-learn", marker = "extra == 'all'", specifier = ">=0.24.2" },
+    { name = "scikit-learn", marker = "extra == 'ml'", specifier = ">=0.24.2" },
     { name = "scipy", specifier = ">=1.15" },
     { name = "soundfile", specifier = ">=0.13.1" },
+    { name = "soxr", specifier = ">=0.5.0" },
     { name = "tensorflow", marker = "extra == 'all'", specifier = "==2.20.0" },
     { name = "tensorflow", marker = "extra == 'tensorflow'", specifier = "==2.20.0" },
     { name = "tensorflow-hub", marker = "extra == 'all'", specifier = ">=0.14.0" },
     { name = "tensorflow-hub", marker = "extra == 'tensorflow'", specifier = ">=0.14.0" },
-    { name = "torch", specifier = ">=2.8.0" },
-    { name = "torchaudio", specifier = ">=2.8.0" },
-    { name = "torchvision", specifier = ">=0.15.1" },
-    { name = "tqdm", specifier = ">=4.67.3" },
-    { name = "wandb", specifier = ">=0.17.0" },
+    { name = "torch", marker = "extra == 'all'", specifier = ">=2.8.0" },
+    { name = "torch", marker = "extra == 'ml'", specifier = ">=2.8.0" },
+    { name = "torchaudio", marker = "extra == 'all'", specifier = ">=2.8.0" },
+    { name = "torchaudio", marker = "extra == 'ml'", specifier = ">=2.8.0" },
+    { name = "torchvision", marker = "extra == 'all'", specifier = ">=0.15.1" },
+    { name = "torchvision", marker = "extra == 'ml'", specifier = ">=0.15.1" },
+    { name = "tqdm", marker = "extra == 'all'", specifier = ">=4.67.3" },
+    { name = "tqdm", marker = "extra == 'ml'", specifier = ">=4.67.3" },
+    { name = "wandb", marker = "extra == 'all'", specifier = ">=0.17.0" },
+    { name = "wandb", marker = "extra == 'ml'", specifier = ">=0.17.0" },
 ]
-provides-extras = ["all", "grad-cam", "hoplite", "onnx", "tensorflow", "viz"]
+provides-extras = ["all", "denoise", "grad-cam", "hoplite", "librosa", "ml", "notebook", "onnx", "ribbit", "tensorflow", "tflite", "viz"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -4850,6 +4900,7 @@ dev = [
     { name = "onnx", specifier = ">=1.22.0" },
     { name = "onnxruntime", specifier = ">=1.23.2" },
     { name = "onnxscript", specifier = ">=0.5.4" },
+    { name = "opensoundscape", extras = ["ml", "notebook", "ribbit", "denoise", "librosa"] },
     { name = "perch-hoplite", specifier = ">=1.0.1" },
     { name = "plotly", specifier = ">=6.6.0" },
     { name = "pre-commit", specifier = ">=1.18" },

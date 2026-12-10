@@ -1,9 +1,7 @@
 import numpy as np
 import pytest
 import pandas as pd
-import torch
 import random
-from opensoundscape.ml import cnn, cnn_architectures
 
 from opensoundscape import utils
 
@@ -238,6 +236,7 @@ def test_make_clip_df_from_label_df(silence_10s_mp3_str, metadata_wav_str):
 
 @pytest.mark.parametrize("input", [1, 11, 13, 42, 59, 666, 1234])
 def test_torch_rand(input):
+    torch = pytest.importorskip("torch")
     utils.set_seed(input)
     tr1 = torch.rand(100)
 
@@ -283,6 +282,9 @@ def test_radom_sample(input):
 @pytest.mark.parametrize("input", [1, 11, 13, 42, 59, 666, 1234])
 def test_set_seed_results_in_deterministic_weights_cnn_init(input):
     """initializing a CNN with random weights should be deterministic after running utils.set_seed()"""
+    torch = pytest.importorskip("torch")
+    from opensoundscape.ml import cnn_architectures
+
     utils.set_seed(input)
     model_resnet1 = cnn_architectures.resnet18(num_classes=10, weights=None)
     lw1 = model_resnet1.layer1[0].conv1.weight

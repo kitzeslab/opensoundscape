@@ -1,7 +1,6 @@
 from opensoundscape import sample
 import pandas as pd
 import math
-import torch
 
 
 def test_audio_sample():

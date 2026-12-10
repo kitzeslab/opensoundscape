@@ -4,7 +4,6 @@ from opensoundscape.spectrogram import Spectrogram, MelSpectrogram
 import pytest
 import numpy as np
 import math
-import torch
 from PIL.Image import Image
 from opensoundscape import birds  # 10s Audio object
 
@@ -273,6 +272,7 @@ def test_rms_similar_to_signal(veryshort_wav_str):
     Test that spectrogram.rms is similar to the RMS of the original signal
     when created with rectangular window
     """
+    torch = pytest.importorskip("torch")
     audio = Audio.from_file(veryshort_wav_str, sample_rate=22050)
     spec = Spectrogram.from_audio(
         audio,
@@ -303,6 +303,7 @@ def test_melspectrogram_underflow():
 
 
 def test_to_image_shape(spec):
+    torch = pytest.importorskip("torch")
     img = spec.to_image(shape=[10, 15], channels=2, return_type="torch")
     assert list(img.shape) == [2, 10, 15]  # channels, height, width
 
@@ -317,6 +318,7 @@ def test_to_image_shape(spec):
 
 def test_to_image_range(spec):
     """make sure spec is clipped to range 0-1 after the linear rescaling from range to 0-1"""
+    torch = pytest.importorskip("torch")
     img = spec.to_image(shape=[5, 6], channels=1, return_type="torch", range=(-20, -10))
     assert img.min() >= 0 and img.max() <= 1
 
@@ -326,6 +328,7 @@ def test_to_image_range(spec):
 
 def test_to_image_shape_None(spec):
     """should retain original shape of spectrogram if shape=None"""
+    torch = pytest.importorskip("torch")
     img = spec.to_image(shape=None, channels=2, return_type="torch")
     spec_shape = list(spec.spectrogram.shape)
     assert list(img.shape) == [2] + spec_shape  #  width
@@ -340,6 +343,7 @@ def test_to_image_shape_None(spec):
 
 
 def test_to_image_colormap(spec):
+    torch = pytest.importorskip("torch")
     img = spec.to_image(
         shape=[5, 6], channels=3, return_type="torch", colormap="viridis"
     )
@@ -376,6 +380,7 @@ def test_melspectrogram_to_image_numchannels(veryshort_wav_str):
 
 
 def test_melspectrogram_to_image_alltypes(veryshort_wav_str):
+    torch = pytest.importorskip("torch")
     audio = Audio.from_file(veryshort_wav_str, sample_rate=22050)
     mel_spec = MelSpectrogram.from_audio(audio)
     img = mel_spec.to_image(shape=(10, 20), return_type="pil")

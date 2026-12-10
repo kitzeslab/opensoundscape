@@ -9,7 +9,6 @@ import itertools
 import pandas as pd
 import numpy as np
 import warnings
-from sklearn.model_selection import train_test_split
 
 from opensoundscape.utils import (
     overlap,
@@ -962,9 +961,10 @@ class BoxedAnnotations:
         df = self.df.dropna(subset=["annotation"])  # creates new copy of df object
 
         if class_subset is None:  # include all annotations
-            classes = df["annotation"].unique()
+            # (a list, not a pandas array: pandas>=3 cannot use an array as a column key)
+            classes = list(df["annotation"].unique())
         else:  # the user specified a list of classes
-            classes = class_subset
+            classes = list(class_subset)
             # subset annotations to user-specified classes,
             # removing rows with annotations for other classes
             df = df[df["annotation"].isin(classes)]
@@ -1304,6 +1304,13 @@ class BoxedAnnotations:
             self.audio_files is not None
         ), ".audio_files was None. Please set the .audio_files attribute to use BoxedAnnotations.train_test_split"
         # pair up audio and annotation files
+        try:
+            from sklearn.model_selection import train_test_split
+        except ImportError as exc:
+            raise ImportError(
+                "BoxedAnnotations.train_test_split requires scikit-learn; "
+                "install it with `pip install scikit-learn`"
+            ) from exc
         train_idx, test_idx = train_test_split(range(len(self.audio_files)), **kwargs)
         train_files = np.array(self.audio_files)[train_idx]
         test_files = np.array(self.audio_files)[test_idx]

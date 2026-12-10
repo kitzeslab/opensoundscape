@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """spectrogram.py: Utilities for dealing with spectrograms"""
 
-import librosa.filters
 import matplotlib
 import matplotlib.colors
 import numpy as np
-import torch
-import torch.nn.functional as F
-import torchaudio
 from matplotlib import pyplot as plt
 from PIL import Image
 
+from opensoundscape import _dsp
 from opensoundscape.audio import Audio
 from opensoundscape.utils import linear_scale, min_max_scale
 
@@ -18,7 +15,7 @@ from opensoundscape.utils import linear_scale, min_max_scale
 class Spectrogram:
     """Class storing spectrogram values and metadata
 
-    use `.from_audio` to initialize from an Audio object. 
+    use `.from_audio` to initialize from an Audio object.
     The init function expects the spectrogram values, frequencies, and times.
 
     Initializing with pattern Spectrogram(spectrogram,frequencies,times) expects the values passed
@@ -144,7 +141,7 @@ class Spectrogram:
         if the spectrogram was created with a rectangular window, e.g.
 
         ```python
-        Spectrogram.from_audio(audio, window_fn=torch.ones).rms
+        Spectrogram.from_audio(audio, window=np.ones).rms
         ```
 
         (see https://github.com/librosa/librosa/issues/1795 for details)
@@ -176,8 +173,9 @@ class Spectrogram:
         see: https://librosa.org/doc/latest/generated/librosa.pcen.html#librosa.pcen
 
         Args:
-            **kwargs: keyword arguments passed to librosa.pcen()
-            including time_constant, gain, bias, power, eps, b
+            **kwargs: keyword arguments of librosa.pcen(): time_constant, gain, bias, power,
+                eps, b are computed without librosa; any other argument (e.g. max_size)
+                requires librosa to be installed
 
         Returns:
             2d numpy array with PCEN applied to self.power_spectrogram
@@ -185,7 +183,7 @@ class Spectrogram:
         assert (
             self.audio_sample_rate is not None and self.hop_samples is not None
         ), """self.audio_sample_rate or self.hop_samples was None, cannot compute PCEN"""
-        return librosa.pcen(
+        return _dsp.pcen(
             S=self.power_spectrogram,
             sr=self.audio_sample_rate,
             hop_length=self.hop_samples,
@@ -202,6 +200,7 @@ class Spectrogram:
         overlap_fraction=None,
         overlap_samples=None,
         fft_size=None,
+        window="hann",
         **kwargs,
     ):
         """
@@ -230,17 +229,26 @@ class Spectrogram:
                 - Note: specify at most one of (hop_samples, overlap_fraction, overlap_samples)
             overlap_samples: number of samples overlapped in consecutive windows
                 - Note: specify at most one of (hop_samples, overlap_fraction, overlap_samples)
-            fft_size: number of fft points, see torchaudio.transforms.Spectrogram
-                If None, defaults to window_samples
-
-            **kwargs: kwargs are passed to torchaudio.transforms.Spectrogram
+            fft_size: number of fft points; if larger than the window, the window is
+                zero-padded (the signal is not). If None, defaults to window_samples
+            window: window function applied to each frame [default: "hann"]. One of:
+                - a window name (or tuple) accepted by `scipy.signal.get_window`, e.g.
+                    "hann", "hamming", "boxcar", ("kaiser", 8.0)
+                - a callable that takes the number of samples and returns an array,
+                    e.g. `np.ones`
+                - an array of length window_samples
+            **kwargs: for backwards compatibility with `torchaudio.transforms.Spectrogram`,
+                `window_fn` (e.g. `torch.ones`, `torch.hamming_window`) and `wkwargs`
+                (dictionary of keyword arguments for window_fn) are accepted in place of
+                `window`. No other keyword arguments are supported.
 
         Returns:
             opensoundscape.spectrogram.Spectrogram object
 
 
         ### Notes on spectrogram creation:
-        We use torchaudio.transforms.Spectrogram to create the STFT power spectrogram, then normalize
+        We compute the STFT power spectrogram (without padding at the start or end of the
+        signal, and in chunks of frames to limit memory use on long audio), then normalize
         by window length to preserve time-domain signal norm (ie similar values regardless of
         window size parameter).
         This formulation is equivalent to
@@ -251,11 +259,11 @@ class Spectrogram:
         resulting in ~0 energy in the 0 Hz bin.
 
         ### Notes on recovering rms amplitude from spectrogram:
-        To recover a windowed signal RMS from a spectrogram, use window_fn=torch.ones
+        To recover a windowed signal RMS from a spectrogram, use window=np.ones
         then use the self.rms property to calculate windowed RMS amplitude.
 
         ```python
-        spec = Spectrogram.from_audio(audio, window_fn=torch.ones)
+        spec = Spectrogram.from_audio(audio, window=np.ones)
         rms = spec.rms
         # similar to:
         # S=librosa.magphase(librosa.stft(audio.samples, window=np.ones, center=False,
@@ -267,75 +275,19 @@ class Spectrogram:
         DOI:10.1007/978-1-4612-0003-1
         """
 
-        if not isinstance(audio, Audio):
-            raise TypeError("Class method expects Audio class as input")
-
-        # determine window_samples
-        if window_samples is not None and window_length_sec is not None:
-            raise ValueError(
-                "You may not specify both `window_samples` and `window_length_sec`"
-            )
-        elif window_samples is None and window_length_sec is None:
-            window_samples = 512  # defaults to 512 samples
-        elif window_length_sec is not None:
-            window_samples = int(audio.sample_rate * window_length_sec)
-        # else: use user-provided window_samples argument
-
-        # determine hop_samples
-        # make sure at most one of (hop_samples, overlap_fraction, overlap_samples) is specified
-        assert (
-            sum(x is not None for x in (hop_samples, overlap_fraction, overlap_samples))
-            <= 1
-        ), "Specify at most one of (hop_samples, overlap_fraction, overlap_samples)"
-        if hop_samples is not None:
-            pass  # use provided hop_samples argument
-        elif overlap_fraction is not None:
-            hop_samples = int(window_samples * (1 - overlap_fraction))
-        elif overlap_samples is not None:
-            hop_samples = window_samples - overlap_samples
-        else:
-            # default is 50% overlap
-            hop_samples = window_samples // 2
-
-        # create the spectrogram 2d array using torchaudio
-        to_spec = torchaudio.transforms.Spectrogram(
-            n_fft=window_samples if fft_size is None else fft_size,
-            win_length=window_samples,
-            hop_length=hop_samples,
-            power=2,
-            center=False,  # True zero-pads first and last windows centered on signal start/end
-            **kwargs,
-        )
-        spectrogram = to_spec(torch.tensor(audio.samples))
-
-        # rescale by window length to preserve time norm
-        # this results in approximately consistent values across window sizes
-        # and matches scipy's default behavior, but is not the default for librosa or torchaudio
-        # note: in general, normalize by window_samples** (power / 2), but we use power=2 here
-        spectrogram = spectrogram / window_samples
-
-        # Compute frequency and time vectors associated with the 2d array
-
-        # because we used center=True, the times correspond to the center of each window
-        window_len = float(window_samples) / audio.sample_rate
-        hop_len = float(hop_samples) / audio.sample_rate
-        center_times = np.arange(spectrogram.shape[-1]) * hop_len + window_len / 2
-
-        # frequency bins will start at 0 and end at sr/2 if n is even, or sr/2-sr/n if n is odd
-        # the frequency value always represents the "center" of the bin for a Fourier transform
-        frequencies = (
-            np.arange(0, to_spec.n_fft // 2 + 1) * audio.sample_rate / to_spec.n_fft
-        )
-
         return cls(
             spectrogram=None,
-            power_spectrogram=spectrogram.numpy(),
-            frequencies=frequencies,
-            times=center_times,
-            window_samples=window_samples,
-            hop_samples=hop_samples,
-            audio_sample_rate=audio.sample_rate,
-            fft_size=window_samples if fft_size is None else fft_size,
+            **_stft_from_audio(
+                audio,
+                window_samples=window_samples,
+                window_length_sec=window_length_sec,
+                hop_samples=hop_samples,
+                overlap_fraction=overlap_fraction,
+                overlap_samples=overlap_samples,
+                fft_size=fft_size,
+                window=window,
+                **kwargs,
+            ),
         )
 
     def __repr__(self):
@@ -709,33 +661,27 @@ class Spectrogram:
             if shape[1] is None:
                 shape[1] = np.shape(spec)[1]
 
-        # make tensor; copy to avoid an error about -1 stride
-        tensor = torch.Tensor(spec.copy())
-
-        if len(tensor.shape) == 2:  # add channel dim to front
-            tensor = tensor.unsqueeze(0)
+        # arrange as [channels, height, width]
+        array = np.asarray(spec, dtype=np.float32)
+        if array.ndim == 2:  # add channel dim to front
+            array = array[None]
         else:  # move channel dim to front
-            tensor = tensor.permute(2, 0, 1)
-        # add batch dim
-        tensor = tensor.unsqueeze(0)
+            array = array.transpose(2, 0, 1)
 
         # copy over channel dimension if needed
-        tensor = tensor.expand(-1, channels, -1, -1)
+        if array.shape[0] == 1 and channels > 1:
+            array = np.repeat(array, channels, axis=0)
 
-        # interpolate to desired shape
-        image = F.interpolate(
-            tensor,
-            size=(shape[0], shape[1]),
-            mode="bilinear",
-            align_corners=False,
-        )
-        image = image.squeeze(0)  # remove leading batch dim
+        # interpolate to desired shape (bilinear, as in torch.nn.functional.interpolate)
+        image = _dsp.resize_bilinear(array, shape[0], shape[1])
 
-        if return_type == "np":
-            image = image.numpy()
+        if return_type == "torch":
+            import torch  # only imported if requested
+
+            image = torch.from_numpy(image)
         elif return_type == "pil":
             # reshape c,h,w to h,w,c
-            image = image.permute(1, 2, 0).numpy()
+            image = image.transpose(1, 2, 0)
 
             if image.shape[-1] == 1:
                 # PIL doesnt like [x,y,1] shape, it wants [x,y] instead
@@ -797,6 +743,7 @@ class MelSpectrogram(Spectrogram):
         f_max=None,
         norm=None,  # None or 'slaney'
         mel_scale="htk",  # or "slaney"
+        window="hann",
         **kwargs,
     ):
         """Create a MelSpectrogram object from an Audio object
@@ -813,7 +760,6 @@ class MelSpectrogram(Spectrogram):
 
         Args:
             audio: Audio object
-            window_type="hann": see scipy.signal.spectrogram docs for description
             window_samples: number of audio samples per spectrogram window (pixel)
                 - Defaults to 512 if window_samples and window_length_sec are None
                 - Note: cannot specify both window_samples and window_length_sec
@@ -826,8 +772,9 @@ class MelSpectrogram(Spectrogram):
                 - Note: specify at most one of (hop_samples, overlap_fraction, overlap_samples)
             overlap_samples=None,: number of overlapping samples between consecutive windows
                 - Note: specify at most one of (hop_samples, overlap_fraction, overlap_samples)
-            fft_size: number of fft points, see torchaudio.transforms.Spectrogram
-                If None, defaults to window_samples
+            fft_size: number of fft points; if larger than the window, the window is
+                zero-padded. If None, defaults to window_samples
+            window: window function, see Spectrogram.from_audio [default: "hann"]
             n_mels: Number of mel bands to generate [default: 128]
                 Note: n_mels should be chosen for compatibility with the
                 Spectrogram parameter `window_samples`. Choosing a value
@@ -839,7 +786,7 @@ class MelSpectrogram(Spectrogram):
             f_max: highest frequency (in Hz) represented in the mel spectrogram
                 [default: sr/2]
             norm: if 'slaney', divide the triangular mel weights by the width of the mel band
-                (area normalization). None otherwise. See librosa or torchaudio docs.
+                (area normalization). None otherwise. See librosa.filters.mel docs.
                 [default: None]
             mel_scale: 'htk' [default] or 'slaney'
                 slaney: use Slaney-style mel-filter bank
@@ -848,14 +795,27 @@ class MelSpectrogram(Spectrogram):
         Returns:
             opensoundscape.spectrogram.MelSpectrogram object
         """
+        if not isinstance(audio, Audio):
+            raise TypeError("Class method expects Audio class as input")
         if f_max is None:
             f_max = audio.sample_rate / 2
 
-        if not isinstance(audio, Audio):
-            raise TypeError("Class method expects Audio class as input")
+        def make_transform(fft_size, sample_rate):
+            # we apply the filterbank to the power_spectrogram (not the dB-scaled
+            # spectrogram), one chunk of frames at a time so that the full-resolution
+            # spectrogram never needs to be held in memory
+            filterbank = _dsp.mel_filterbank(
+                n_freqs=fft_size // 2 + 1,
+                f_min=f_min,
+                f_max=f_max,
+                n_mels=n_mels,
+                sample_rate=sample_rate,
+                mel_scale=mel_scale,
+                norm=norm,
+            )
+            return lambda power: filterbank.T.astype(power.dtype) @ power
 
-        # Initialize spectrogram object with linear frequencies
-        spec = super().from_audio(
+        stft_kwargs = _stft_from_audio(
             audio,
             window_samples=window_samples,
             window_length_sec=window_length_sec,
@@ -863,30 +823,15 @@ class MelSpectrogram(Spectrogram):
             overlap_fraction=overlap_fraction,
             overlap_samples=overlap_samples,
             fft_size=fft_size,
+            window=window,
+            make_transform=make_transform,
             **kwargs,
         )
-
-        # perform mel transform on the spectrogram
-        mel_transform = torchaudio.transforms.MelScale(
-            n_mels=n_mels,
-            sample_rate=audio.sample_rate,
-            f_min=f_min,
-            f_max=f_max,
-            n_stft=spec.fft_size // 2 + 1,
-            mel_scale=mel_scale,
-            norm=norm,
+        # replace linear frequencies of fft bins with the mel band center frequencies
+        stft_kwargs["frequencies"] = _dsp.mel_frequencies(
+            n_mels=n_mels, f_min=f_min, f_max=f_max, mel_scale=mel_scale
         )
-        # we apply filterbank on the power_spectrogram (not the dB-scaled spectrogram)
-        spec.power_spectrogram = mel_transform(
-            torch.tensor(spec.power_spectrogram)
-        ).numpy()
-
-        # Calculate mel frequency bins
-        spec.frequencies = librosa.filters.mel_frequencies(
-            n_mels=n_mels, fmin=f_min, fmax=f_max, htk=(mel_scale == "htk")
-        )
-
-        return spec
+        return cls(spectrogram=None, **stft_kwargs)
 
     def plot(
         self, ax=None, show_colorbar=False, range=(-80, 0), kHz=False, n_freq_ticks=5
@@ -1008,7 +953,114 @@ def plot_spectrograms_from_audio(
     )
 
 
+def _stft_from_audio(
+    audio,
+    window_samples=None,
+    window_length_sec=None,
+    hop_samples=None,
+    overlap_fraction=None,
+    overlap_samples=None,
+    fft_size=None,
+    window="hann",
+    make_transform=None,
+    **kwargs,
+):
+    """compute linear power spectrogram of an Audio object; returns kwargs for Spectrogram()
+
+    See Spectrogram.from_audio for the description of arguments.
+
+    Args:
+        make_transform: optional function f(fft_size, sample_rate) -> g, where g maps a chunk
+            of the power spectrogram with shape (fft_size//2+1, n_frames) to a new array with
+            shape (n_out, n_frames). g is applied to chunks of frames as they are computed,
+            so a reduced array (e.g. mel bands) can be created without ever holding the
+            full-resolution spectrogram in memory. The returned `frequencies` are those of
+            the full-resolution fft bins and should be replaced by the caller.
+    """
+    if not isinstance(audio, Audio):
+        raise TypeError("Class method expects Audio class as input")
+
+    # backwards-compatible torchaudio-style window arguments
+    window_fn = kwargs.pop("window_fn", None)
+    wkwargs = kwargs.pop("wkwargs", None) or {}
+    if kwargs:
+        raise TypeError(
+            f"Unsupported keyword argument(s) {sorted(kwargs)}. Spectrogram.from_audio "
+            "no longer passes keyword arguments to torchaudio; supported window arguments "
+            "are `window`, `window_fn` and `wkwargs`."
+        )
+    if window_fn is not None:
+        window = lambda n: window_fn(n, **wkwargs)
+
+    # determine window_samples
+    if window_samples is not None and window_length_sec is not None:
+        raise ValueError(
+            "You may not specify both `window_samples` and `window_length_sec`"
+        )
+    elif window_samples is None and window_length_sec is None:
+        window_samples = 512  # defaults to 512 samples
+    elif window_length_sec is not None:
+        window_samples = int(audio.sample_rate * window_length_sec)
+    # else: use user-provided window_samples argument
+
+    # determine hop_samples
+    # make sure at most one of (hop_samples, overlap_fraction, overlap_samples) is specified
+    assert (
+        sum(x is not None for x in (hop_samples, overlap_fraction, overlap_samples))
+        <= 1
+    ), "Specify at most one of (hop_samples, overlap_fraction, overlap_samples)"
+    if hop_samples is not None:
+        pass  # use provided hop_samples argument
+    elif overlap_fraction is not None:
+        hop_samples = int(window_samples * (1 - overlap_fraction))
+    elif overlap_samples is not None:
+        hop_samples = window_samples - overlap_samples
+    else:
+        # default is 50% overlap
+        hop_samples = window_samples // 2
+
+    n_fft = window_samples if fft_size is None else fft_size
+
+    # Rescale by window length to preserve time norm. This results in approximately
+    # consistent values across window sizes and matches scipy's default behavior, but is
+    # not the default for librosa or torchaudio
+    # note: in general, normalize by window_samples ** (power / 2), but power=2 here
+    spectrogram = _dsp.power_spectrogram(
+        audio.samples,
+        window_samples=window_samples,
+        hop_samples=hop_samples,
+        fft_size=n_fft,
+        window=window,
+        scale=1.0 / window_samples,
+        transform=(
+            None if make_transform is None else make_transform(n_fft, audio.sample_rate)
+        ),
+    )
+
+    # Compute frequency and time vectors associated with the 2d array
+    # times correspond to the center of each window (the signal is not padded)
+    window_len = float(window_samples) / audio.sample_rate
+    hop_len = float(hop_samples) / audio.sample_rate
+    center_times = np.arange(spectrogram.shape[-1]) * hop_len + window_len / 2
+
+    # frequency bins will start at 0 and end at sr/2 if n is even, or sr/2-sr/n if n is odd
+    # the frequency value always represents the "center" of the bin for a Fourier transform
+    frequencies = np.arange(0, n_fft // 2 + 1) * audio.sample_rate / n_fft
+
+    return dict(
+        power_spectrogram=spectrogram,
+        frequencies=frequencies,
+        times=center_times,
+        window_samples=window_samples,
+        hop_samples=hop_samples,
+        audio_sample_rate=audio.sample_rate,
+        fft_size=n_fft,
+    )
+
+
 def torch_to_dB(spectrogram, power=2, eps=1e-10):
+    import torch  # only needed (and imported) if you work with torch tensors
+
     assert power in (1, 2), "power must be 1 or 2 to convert to dB scale"
     factor = 20 if power == 1 else 10
     return factor * torch.log10(spectrogram.clamp(min=eps))

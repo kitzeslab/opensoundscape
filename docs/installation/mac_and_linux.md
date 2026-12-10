@@ -2,6 +2,8 @@
 
 OpenSoundscape can be installed on Mac and Linux machines with Python >=3.10 using the pip command `pip install --upgrade opensoundscape`. We strongly recommend installing OpenSoundscape in a virtual environment to prevent dependency conflicts.
 
+The default install is lightweight and covers audio, spectrograms, annotations, localization, and RIBBIT. To train or run machine learning models (PyTorch), install the `ml` extra instead: `pip install --upgrade "opensoundscape[ml]"`. Other optional extras are `notebook`, `ribbit`, `denoise`, `onnx`, `tflite`, and `all`.
+
 Below are instructions for installation with three package managers:
 * `uv`: a fast Python package and environment manager that can also download Python for you (recommended)
 * `conda`: Python and package management through Anaconda, a package manager popular among scientific programmers

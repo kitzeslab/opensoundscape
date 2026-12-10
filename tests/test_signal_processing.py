@@ -22,6 +22,7 @@ def rugr_wav_str():
 
 
 def test_frequency2scale():
+    pytest.importorskip("pywt")
     """test conversion from scale -> frequency -> scale"""
     import pywt
 
@@ -33,6 +34,7 @@ def test_frequency2scale():
 
 
 def test_cwt_peaks(gpt_wav_str):
+    pytest.importorskip("pywt")
     a = Audio.from_file(gpt_wav_str, sample_rate=44100).trim(5, 10)
     t, _ = sp.cwt_peaks(a, center_frequency=2500, peak_separation=0.05)
     assert len(t) == 42
@@ -97,6 +99,7 @@ def test_find_accel_sequences():
 
 
 def test_detect_peak_sequence_cwt(rugr_wav_str):
+    pytest.importorskip("pywt")
     """test detection of ruffed grouse drumming
 
     the default parameters might change, but this should always return
@@ -124,6 +127,7 @@ def test_detect_peak_sequence_cwt(rugr_wav_str):
 
 
 def test_detect_peak_sequence_cwt_no_results(rugr_wav_str):
+    pytest.importorskip("pywt")
     """tests that empty dataframe is returned (instead of errror) if input audio
     is shorter than window_length
     """
@@ -148,6 +152,7 @@ def test_detect_peak_sequence_cwt_no_results(rugr_wav_str):
 
 
 def test_detect_peak_sequence_cwt_uneven_length_results(rugr_wav_str):
+    pytest.importorskip("pywt")
     """
 
     this test is for the (resolved) issue #410 in which uneven lengths of

@@ -1,11 +1,57 @@
 #!/usr/bin/env python
 """Evaluation metrics for single- and multi-target classification outputs"""
-import sklearn.metrics as M
+
 import pandas as pd
 
 # from scipy.sparse import csr_matrix
 import numpy as np
-import torch
+
+try:
+    import sklearn.metrics as M
+except ImportError as exc:  # scikit-learn is an optional dependency of the "ml" extra
+    raise ImportError(
+        "opensoundscape.metrics requires scikit-learn; install it with "
+        "`pip install scikit-learn` or `pip install opensoundscape[ml]`"
+    ) from exc
+
+
+def _is_torch_tensor(x):
+    """True for torch.Tensor, without importing torch (a tensor can only exist if it was)"""
+    return hasattr(x, "detach") and hasattr(x, "numpy") and hasattr(x, "cpu")
+
+
+def _scores_to_float32_array(scores):
+    """convert scores (DataFrame, ndarray, list, torch.Tensor) to a 2d float32 array
+
+    Returns:
+        (array, return_type, df) where return_type is one of "pandas", "numpy", "list",
+        "torch" and df is the original DataFrame (or None)
+    """
+    if isinstance(scores, pd.DataFrame):
+        return scores.values.astype(np.float32), "pandas", scores
+    elif isinstance(scores, np.ndarray):
+        return scores.astype(np.float32), "numpy", None
+    elif isinstance(scores, list):
+        return np.asarray(scores, dtype=np.float32), "list", None
+    elif _is_torch_tensor(scores):
+        return scores.detach().cpu().numpy().astype(np.float32), "torch", None
+    raise ValueError(
+        f"Expected input type numpy.ndarray, torch.Tensor, list, "
+        f"or pandas.DataFrame. Got {type(scores)}."
+    )
+
+
+def _format_predictions(preds, return_type, df):
+    """return predictions (np.ndarray) as the same type as the input scores"""
+    if return_type == "pandas":
+        return pd.DataFrame(preds, index=df.index, columns=df.columns)
+    elif return_type == "numpy":
+        return preds
+    elif return_type == "list":
+        return preds.tolist()
+    import torch  # input was a torch.Tensor, so torch is installed
+
+    return torch.from_numpy(preds)
 
 
 def predict_single_target_labels(scores):
@@ -14,9 +60,7 @@ def predict_single_target_labels(scores):
     For each row, the single highest scoring class will be labeled 1 and
     all other classes will be labeled 0.
 
-    This function internally uses torch.Tensors to optimize performance
-
-    Args:
+        Args:
         scores: 2d np.array, 2d list, 2d torch.Tensor, or pd.DataFrame
             containing continuous scores
 
@@ -26,38 +70,13 @@ def predict_single_target_labels(scores):
     See also: predict_multi_target_labels
 
     """
-    # allow 2d arrays / numpy arrays or pd.dataframe
-    return_type = None
-    df = None
+    scores, return_type, df = _scores_to_float32_array(scores)
 
-    if isinstance(scores, pd.DataFrame):
-        df = scores
-        scores = torch.Tensor(df.values)
-        return_type = "pandas"
-    elif isinstance(scores, np.ndarray):
-        scores = torch.Tensor(scores)
-        return_type = "numpy"
-    elif isinstance(scores, list):
-        scores = torch.Tensor(scores)
-        return_type = "list"
-    elif isinstance(scores, torch.Tensor):
-        return_type = "torch"
-    else:
-        raise ValueError(
-            f"Expected input type numpy.ndarray, torch.tensor, list, "
-            f"or pandas.DataFrame. Got {type(scores)}."
-        )
+    # one-hot encode the index of the highest-scoring class
+    preds = np.zeros(scores.shape, dtype=np.int64)
+    preds[np.arange(len(scores)), scores.argmax(1)] = 1
 
-    preds = torch.nn.functional.one_hot(scores.argmax(1), len(scores[0]))
-
-    if return_type == "pandas":
-        return pd.DataFrame(preds.numpy(), index=df.index, columns=df.columns)
-    elif return_type == "numpy":
-        return preds.numpy()
-    elif return_type == "list":
-        return preds.tolist()
-    else:
-        return preds
+    return _format_predictions(preds, return_type, df)
 
 
 def predict_multi_target_labels(scores, threshold):
@@ -67,9 +86,7 @@ def predict_multi_target_labels(scores, threshold):
     class can be predicted 1 or 0, independent of other
     classes.
 
-    This function internally uses torch.Tensors to optimize performance
-
-    Note: threshold can be a single value or list of per-class thresholds
+        Note: threshold can be a single value or list of per-class thresholds
 
     Args:
         scores: 2d np.array, 2d list, 2d torch.Tensor, or pd.DataFrame
@@ -84,36 +101,19 @@ def predict_multi_target_labels(scores, threshold):
 
     See also: predict_single_target_labels
     """
-    # allow 2d arrays / numpy arrays or pd.dataframe
-    return_type = None
-    df = None
+    scores, return_type, df = _scores_to_float32_array(scores)
 
-    if isinstance(scores, pd.DataFrame):
-        df = scores
-        scores = torch.Tensor(df.values)
-        return_type = "pandas"
-    elif isinstance(scores, np.ndarray):
-        scores = torch.Tensor(scores)
-        return_type = "numpy"
-    elif isinstance(scores, list):
-        scores = torch.Tensor(scores)
-        return_type = "list"
-    elif isinstance(scores, torch.Tensor):
-        return_type = "torch"
-    else:
-        raise ValueError(
-            f"Expected input type numpy.ndarray, torch.Tensor, list, "
-            f"or pandas.DataFrame. Got {type(scores)}."
-        )
     # will make predictions for either a single threshold value
     # or list of class-specific threshold values
     # the threshold should either be a list of numbers or a single number
-    if type(threshold) in [np.array, list, torch.Tensor, tuple]:
+    if _is_torch_tensor(threshold):
+        threshold = threshold.detach().cpu().numpy()
+    if isinstance(threshold, (np.ndarray, list, tuple)):
         assert len(threshold) == 1 or len(threshold) == len(scores[0]), (
             "threshold must be a single value, or have "
             "the same number of values as there are classes"
         )
-        threshold = torch.Tensor(threshold)
+        threshold = np.asarray(threshold, dtype=np.float32)
     elif not type(threshold) in [float, np.float32, np.float64, int]:
         raise ValueError(
             f"threshold must be a single number or "
@@ -122,16 +122,9 @@ def predict_multi_target_labels(scores, threshold):
         )
 
     # predict 0/1 based on a fixed threshold or per-class threshold
-    preds = (scores >= threshold).int()
+    preds = (scores >= threshold).astype(np.int32)
 
-    if return_type == "pandas":
-        return pd.DataFrame(preds.numpy(), index=df.index, columns=df.columns)
-    elif return_type == "numpy":
-        return preds.numpy()
-    elif return_type == "list":
-        return preds.tolist()
-    else:
-        return preds
+    return _format_predictions(preds, return_type, df)
 
 
 def multi_target_metrics(targets, scores, class_names, threshold):

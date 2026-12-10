@@ -62,9 +62,7 @@ def register_moved_module(old_name, new_name):
     import types
 
     stand_in = types.ModuleType(old_name, doc=f"deprecated alias of {new_name}")
-    stand_in.__getattr__ = moved_names_getattr(
-        old_name, _AllNames(new_name)
-    )
+    stand_in.__getattr__ = moved_names_getattr(old_name, _AllNames(new_name))
     sys.modules[old_name] = stand_in
 
 

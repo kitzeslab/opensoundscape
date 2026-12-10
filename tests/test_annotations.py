@@ -1201,6 +1201,7 @@ def test_categorical_labels_from_multihot_df():
 
 
 def test_train_test_split(boxed_annotations_2_files):
+    pytest.importorskip("sklearn")
     train, test = boxed_annotations_2_files.train_test_split(
         train_size=0.5, random_state=0
     )
@@ -1213,6 +1214,7 @@ def test_train_test_split(boxed_annotations_2_files):
 
 
 def test_train_test_split_ann_files_None(boxed_annotations_2_files):
+    pytest.importorskip("sklearn")
     boxed_annotations_2_files.annotation_files = None
     train, test = boxed_annotations_2_files.train_test_split(
         train_size=0.5, random_state=0

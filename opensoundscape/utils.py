@@ -3,14 +3,13 @@
 from pathlib import Path
 import numpy as np
 import pandas as pd
-import librosa
-from matplotlib.colors import LinearSegmentedColormap
-import torch
 import random
+
+from opensoundscape import _dsp
 
 
 class GetDurationError(ValueError):
-    """raised if librosa.get_duration(path=f) causes an error"""
+    """raised if getting the duration of an audio file causes an error"""
 
     pass
 
@@ -320,7 +319,7 @@ def make_clip_df(
         else:
             path = Path(audio_root) / Path(f)
         try:
-            t = librosa.get_duration(path=path)
+            t = _dsp.get_duration(path)
             clips = generate_clip_times_df(
                 full_duration=t,
                 clip_duration=clip_duration,
@@ -367,6 +366,8 @@ def generate_opacity_colormaps(
     colors=["#067bc2", "#43a43d", "#ecc30b", "#f37748", "#d56062"]
 ):
     """Create a colormap for each color from transparent to opaque"""
+    from matplotlib.colors import LinearSegmentedColormap
+
     colormaps = []
 
     for color in colors:
@@ -388,9 +389,13 @@ def set_seed(seed, verbose=False):
     if verbose:
         print(f"Random state set with seed {seed}")
 
-    torch.backends.cudnn.deterministic = True
     np.random.seed(seed)
     random.seed(seed)
+    try:  # torch is optional: only seed it if it is installed
+        import torch
+    except ImportError:
+        return
+    torch.backends.cudnn.deterministic = True
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 

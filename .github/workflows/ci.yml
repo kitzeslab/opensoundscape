@@ -35,6 +35,26 @@ jobs:
         run: uv run pytest -n auto --durations=15
       - name: Build package
         run: uv build
+  test_core_only:
+    # the lightweight install (no `ml` extra, so no torch) must support audio, spectrograms,
+    # and annotations; test modules that need the ML stack are skipped automatically
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libsndfile1
+        run: sudo apt-get update && sudo apt-get install -y libsndfile1
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Install core dependencies only
+        run: |
+          uv sync --locked --no-dev
+          uv pip install pytest pytest-xdist crowsetta
+      - name: Check that torch is not installed
+        run: "! uv run --no-sync python -c 'import torch'"
+      - name: Run pytest
+        run: uv run --no-sync pytest -n auto --durations=15
   test_macos:
     runs-on: macos-latest
     timeout-minutes: 45

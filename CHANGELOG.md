@@ -9,6 +9,43 @@ Entries for v0.13.2 and earlier were backfilled (in condensed form) from the
 [GitHub releases](https://github.com/kitzeslab/opensoundscape/releases); see those pages for
 complete notes and lists of merged pull requests.
 
+## [Unreleased]
+
+### Changed
+
+- **Behavior change: lightweight default install.** `pip install opensoundscape` / `uv add opensoundscape`
+  now installs only what is needed for audio, spectrograms, annotations, localization, and RIBBIT
+  (numpy, scipy, pandas, soundfile, soxr, matplotlib, pillow, joblib, aru-metadata-parser: about 200 MB
+  instead of >1 GB). PyTorch and the other machine learning dependencies moved to the `ml` extra:
+  - training/running PyTorch models (`CNN`, `SpectrogramClassifier`, preprocessing pipelines,
+    Lightning, `opensoundscape.ml`, `opensoundscape.preprocess`): `pip install "opensoundscape[ml]"`
+  - Jupyter widgets and plots: `opensoundscape[notebook]` (the `viz` extra still works)
+  - wavelet functions (`cwt_peaks`, ...): `opensoundscape[ribbit]`; noise reduction: `opensoundscape[denoise]`
+  - ONNX / TFLite inference: `opensoundscape[onnx]`, `opensoundscape[tflite]`
+  - everything: `opensoundscape[all]`
+
+  Accessing `opso.CNN`, `opso.SpectrogramClassifier`, `opso.Action`, etc. without the `ml` extra raises an
+  `ImportError` that says what to install; `import opensoundscape` itself no longer imports torch.
+- `Spectrogram`, `MelSpectrogram`, `Audio` loading/resampling, `Audio.split`, `utils.make_clip_df`,
+  `signal_processing.gcc` and `metrics.predict_*_labels` no longer use torch, torchaudio or librosa.
+  Results are numerically equivalent (differences ~1e-7, `soxr` resampling and `soundfile` loading are
+  bit-identical to librosa); the new `tests/test_dsp.py` checks parity against those packages.
+  STFTs are computed in chunks, so spectrograms of long recordings need far less memory
+  (a 1-hour recording: ~1.3 GB instead of ~5.3 GB peak, and the mel spectrogram ~0.8 GB instead of ~5.4 GB).
+- `Spectrogram.from_audio` / `MelSpectrogram.from_audio` accept a new `window` argument (a
+  `scipy.signal.get_window` name, a callable, or an array). The torchaudio-style `window_fn` and
+  `wkwargs` arguments still work, but other keyword arguments formerly forwarded to
+  `torchaudio.transforms.Spectrogram` now raise a `TypeError`. Audio shorter than one window raises
+  a `ValueError`.
+- `Spectrogram.to_image` resizes with a numpy implementation (identical to
+  `torch.nn.functional.interpolate`); `return_type="torch"` still works if torch is installed.
+- librosa is no longer required. Files that libsndfile cannot decode (via `soundfile`) fall back to
+  librosa/audioread if librosa is installed, as do `resample_type`s other than `soxr_*`
+  and uncommon `Spectrogram.pcen()` arguments.
+- The `IPython`, `noisereduce`, `scikit-learn` (`BoxedAnnotations.train_test_split`), `PyWavelets`, `ipywidgets` and
+  `plotly` packages are imported only when the feature that needs them is used.
+- Removed unused dependencies `Deprecated`, `llvmlite` and `numba` (no longer needed without librosa).
+
 ## [v0.13.3]
 
 ### Fixed

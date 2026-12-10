@@ -28,16 +28,15 @@ import urllib
 
 import numpy as np
 import scipy
+import scipy.fft
+import scipy.signal
 
-import librosa
-import librosa.core.audio
 import soundfile
-import IPython.display
 from aru_metadata_parser.parse import parse_audiomoth_metadata
 from aru_metadata_parser.utils import load_metadata
-import noisereduce
 
 import opensoundscape
+from opensoundscape import _dsp
 from opensoundscape.utils import generate_clip_times_df
 from opensoundscape.signal_processing import tdoa
 from opensoundscape.utils import cast_np_to_native
@@ -289,14 +288,14 @@ class Audio:
         Args:
             bytesio: Contents of WAV file as BytesIO
             sample_rate: The final sampling rate of Audio object [default: None]
-            resample_type: The librosa method to do resampling [default: "soxr_hq"]
+            resample_type: The method to do resampling (see Audio.resample) [default: "soxr_hq"]
 
         Returns:
             An initialized Audio object
         """
         samples, original_sample_rate = soundfile.read(bytesio)
         if sample_rate is not None and sample_rate != original_sample_rate:
-            samples = librosa.resample(
+            samples = _dsp.resample(
                 samples,
                 orig_sr=original_sample_rate,
                 target_sr=sample_rate,
@@ -319,7 +318,7 @@ class Audio:
             url: Location to download the file from
             sample_rate: The final sampling rate of Audio object [default: None]
                 - if None, retains original sample rate
-            resample_type: The librosa method to do resampling [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
+            resample_type: The method to do resampling (see Audio.resample) [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
 
         Returns:
             Audio object
@@ -329,10 +328,10 @@ class Audio:
         )
 
         # sum to mono, if multiple channels
-        samples = librosa.core.audio.to_mono(samples.transpose())
+        samples = _dsp.to_mono(samples.transpose())
 
         if sample_rate is not None and sample_rate != original_sample_rate:
-            samples = librosa.resample(
+            samples = _dsp.resample(
                 samples,
                 orig_sr=original_sample_rate,
                 target_sr=sample_rate,
@@ -353,7 +352,7 @@ class Audio:
             xc_recording: xeno-canto recording ID, e.g. 380406
             sample_rate: The final sampling rate of Audio object [default: None]
                 - if None, retains original sample rate
-            resample_type: The librosa method to do resampling [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
+            resample_type: The method to do resampling (see Audio.resample) [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
 
         Returns:
             Audio object
@@ -366,6 +365,8 @@ class Audio:
 
     def _to_ipdisplay_audio(self, normalize=False, autoplay=False):
         """create interactive IPython display audio object"""
+        import IPython.display  # optional dependency, only needed for notebook display
+
         return IPython.display.Audio(
             data=self.samples,
             rate=self.sample_rate,
@@ -391,6 +392,8 @@ class Audio:
             return
         if max(abs(self.samples)) > 1:
             normalize = True  # avoid error in display with out-of-bounds samples
+        import IPython.display  # optional dependency, only needed for notebook display
+
         IPython.display.display(
             self._to_ipdisplay_audio(normalize=normalize, autoplay=autoplay)
         )
@@ -410,7 +413,7 @@ class Audio:
         if resample_type is None:
             resample_type = self.resample_type
 
-        new_samples = librosa.resample(
+        new_samples = _dsp.resample(
             self.samples,
             orig_sr=self.sample_rate,
             target_sr=sample_rate,
@@ -969,6 +972,13 @@ class Audio:
         Returns:
             Audio object with noise reduction applied
         """
+        try:
+            import noisereduce
+        except ImportError as exc:
+            raise ImportError(
+                "Audio.reduce_noise requires the optional dependency `noisereduce`; "
+                "install it with `pip install noisereduce`"
+            ) from exc
         noisereduce_kwargs = noisereduce_kwargs or {}
         samples = noisereduce.reduce_noise(
             self.samples, sr=self.sample_rate, **noisereduce_kwargs
@@ -1372,18 +1382,16 @@ def load_channels_as_audio(
     ## Load samples ##
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        samples, sr = librosa.load(
+        samples, sr = _dsp.load_samples(
             path,
-            sr=sample_rate,
+            sample_rate=sample_rate,
             res_type=resample_type,
             mono=False,
             offset=offset,
             duration=duration,
-            dtype=None,
         )
-        # temporary workaround for soundfile issue #349
-        # which causes empty sample array if loading float32 from mp3:
-        # pass dtype=None, then change it afterwards
+        # load_samples returns float64 (soundfile issue #349: float32 loading from mp3
+        # can result in an empty array), so convert to the requested dtype afterwards
         samples = samples.astype(dtype)
 
     if len(np.shape(samples)) == 1:
@@ -2023,18 +2031,16 @@ def _audio_from_file_handler(
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        samples, sr = librosa.load(
+        samples, sr = _dsp.load_samples(
             path,
-            sr=sample_rate,
+            sample_rate=sample_rate,
             res_type=resample_type,
             mono=to_mono,
             offset=offset,
             duration=duration,
-            dtype=None,
         )
-        # temporary workaround for soundfile issue #349
-        # which causes empty sample array if loading float32 from mp3:
-        # pass dtype=None, then change it afterwards
+        # load_samples returns float64 (soundfile issue #349: float32 loading from mp3
+        # can result in an empty array), so convert to the requested dtype afterwards
         samples = samples.astype(dtype)
 
     # out of bounds warning/exception user if no samples or too short

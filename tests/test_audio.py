@@ -1103,6 +1103,7 @@ def test_bandpass_filter(veryshort_audio):
 
 
 def test_reduce_noise():
+    pytest.importorskip("noisereduce")
     from opensoundscape.utils import set_seed
 
     set_seed(0)

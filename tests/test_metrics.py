@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 import pytest
 import numpy as np
-import torch
 import pandas as pd
+
+pytest.importorskip("sklearn")
 
 from opensoundscape import metrics
 
@@ -30,6 +31,7 @@ def test_singletarget_metrics():
 
 
 def test_predict_multi_target_labels():
+    torch = pytest.importorskip("torch")
     scores = torch.stack((torch.arange(-5, 5, 1), torch.arange(-10, 0, 1)))
     assert torch.sum(metrics.predict_multi_target_labels(scores, threshold=0)) == 5
     assert torch.sum(metrics.predict_multi_target_labels(scores, threshold=1.1)) == 3
@@ -55,6 +57,7 @@ def test_predict_multi_target_labels():
 
 
 def test_predict_single_target_labels():
+    torch = pytest.importorskip("torch")
     scores = [[0.2, 0.3], [0.9, 0.4]]
     assert np.allclose(
         metrics.predict_single_target_labels(scores), np.array([[0, 1], [1, 0]])

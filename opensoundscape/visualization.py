@@ -10,41 +10,42 @@ import matplotlib.pyplot as plt
 from scipy.io import wavfile
 import pandas as pd
 
-# Optional dependencies — only needed at function call time, not on module import
-try:
-    from IPython.display import HTML, display
-except ImportError:
-    HTML = None
-    display = None
-
-try:
-    import ipywidgets as widgets
-except ImportError:
-    widgets = None
-
-try:
-    import plotly.graph_objects as go
-    import plotly.express as px
-except ImportError:
-    go = None
-    px = None
+# Optional dependencies: imported by `_require()` the first time a function that needs them is
+# called (so that `import opensoundscape` stays fast and works without them)
+HTML = None
+display = None
+widgets = None
+go = None
+px = None
 
 
 def _require(*names):
-    """Check that optional dependencies are available; raise a helpful error if not."""
+    """Import optional dependencies, raising a helpful error if any are not installed"""
+    global HTML, display, widgets, go, px
     missing = []
     for name in names:
-        if name == "ipywidgets" and widgets is None:
-            missing.append("ipywidgets")
-        elif name == "plotly" and go is None:
-            missing.append("plotly")
-        elif name == "IPython" and display is None:
-            missing.append("IPython")
+        try:
+            if name == "ipywidgets" and widgets is None:
+                import ipywidgets
+
+                widgets = ipywidgets
+            elif name == "plotly" and go is None:
+                import plotly.graph_objects
+                import plotly.express
+
+                go, px = plotly.graph_objects, plotly.express
+            elif name == "IPython" and display is None:
+                from IPython.display import HTML as _HTML, display as _display
+
+                HTML, display = _HTML, _display
+        except ImportError:
+            missing.append(name)
     if missing:
         raise ImportError(
             f"This function requires packages that are not installed: "
             f"{', '.join(missing)}. "
-            f"Install them with: pip install {' '.join(missing)}"
+            f"Install them with: pip install {' '.join(missing)} "
+            "(or `pip install opensoundscape[notebook]`)"
         )
 
 

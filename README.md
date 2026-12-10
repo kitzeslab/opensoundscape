@@ -54,6 +54,7 @@ Details about installation are available on the OpenSoundscape documentation at 
 
 * Using [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended): create a virtual environment and install OpenSoundscape with `uv venv && uv pip install --upgrade opensoundscape`, or add it to a uv project with `uv add opensoundscape`.
 * Alternatively, install OpenSoundscape via pip, preferably within a virtual environment: `pip install --upgrade opensoundscape`. 
+* The default install is lightweight (audio, spectrograms, annotations, localization, RIBBIT). To train or run PyTorch models (`opso.CNN`, `opso.SpectrogramClassifier`, ...), install the machine learning extra: `pip install --upgrade "opensoundscape[ml]"` (or `uv add "opensoundscape[ml]"`). Other extras: `notebook` (Jupyter widgets and plots), `ribbit` (wavelet functions), `denoise`, `onnx`, `tflite`, `all`.
 * To use OpenSoundscape in Jupyter Notebooks (e.g. for tutorials), follow the installation instructions for your operating system, then follow the "Jupyter" instructions.
 * Contributors and advanced users can also use [uv](https://docs.astral.sh/uv/) to install OpenSoundscape using the "Contributor" instructions
 

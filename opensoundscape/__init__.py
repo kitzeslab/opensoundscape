@@ -27,18 +27,15 @@ import warnings as _warnings
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 
 # --- Tier 1: public names -------------------------------------------------------
+# The core (audio, spectrograms, annotations, RIBBIT, visualization) needs only
+# numpy, scipy, pandas, soundfile, soxr and matplotlib. The names that need the machine
+# learning stack (torch etc.; `pip install opensoundscape[ml]`) are imported lazily on
+# first access, see `_LAZY_ML_NAMES` below.
 from .audio import Audio
 from .spectrogram import Spectrogram, MelSpectrogram
-from .ml.cnn import SpectrogramClassifier, CNN, load_model
-from .ml.shallow_classifier import MLPClassifier
-from .ml.song_space import SongSpace
-from .ml.onnx_model import ONNXModel
-from .preprocess.actions import Action
-from .preprocess.preprocessors import SpectrogramPreprocessor, AudioPreprocessor
 from .annotations import BoxedAnnotations, CategoricalLabels
 from .utils import set_seed
 from .signal_processing import ribbit
-from .preprocess.utils import show_tensor
 from .sample_data import birds, birds_path
 from .visualization import inspect, explore_features, explore_histogram
 
@@ -91,6 +88,28 @@ _NAMESPACES = ("annotations", "ml", "preprocess", "localization")
 # Keep in sync with _NAMESPACES (tests/test_public_api.py checks this).
 if _TYPE_CHECKING:
     from . import annotations, ml, preprocess, localization
+    from .ml.cnn import SpectrogramClassifier, CNN, load_model
+    from .ml.shallow_classifier import MLPClassifier
+    from .ml.song_space import SongSpace
+    from .ml.onnx_model import ONNXModel
+    from .preprocess.actions import Action
+    from .preprocess.preprocessors import SpectrogramPreprocessor, AudioPreprocessor
+    from .preprocess.utils import show_tensor
+
+# tier 1 names that require the machine learning dependencies (`opensoundscape[ml]`);
+# imported on first access so that `import opensoundscape` works without torch
+_LAZY_ML_NAMES = {
+    "SpectrogramClassifier": "opensoundscape.ml.cnn",
+    "CNN": "opensoundscape.ml.cnn",
+    "load_model": "opensoundscape.ml.cnn",
+    "MLPClassifier": "opensoundscape.ml.shallow_classifier",
+    "SongSpace": "opensoundscape.ml.song_space",
+    "ONNXModel": "opensoundscape.ml.onnx_model",
+    "Action": "opensoundscape.preprocess.actions",
+    "SpectrogramPreprocessor": "opensoundscape.preprocess.preprocessors",
+    "AudioPreprocessor": "opensoundscape.preprocess.preprocessors",
+    "show_tensor": "opensoundscape.preprocess.utils",
+}
 
 # legacy attribute -> module that should be imported explicitly instead
 _DEPRECATED_MODULES = {
@@ -139,9 +158,29 @@ def _called_by_import_system():
     return caller.f_globals.get("__name__", "").startswith("importlib.")
 
 
+def _import_ml(module_name, requested):
+    """import a module that needs the ML dependencies, with a helpful error if missing"""
+    try:
+        return _importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name is not None and exc.name.split(".")[0] != "opensoundscape":
+            raise ImportError(
+                f"`{requested}` requires the machine learning dependencies, but the package "
+                f"'{exc.name}' is not installed. Install them with "
+                "`pip install opensoundscape[ml]`."
+            ) from exc
+        raise
+
+
 def __getattr__(name):
     if name in _NAMESPACES:
+        if name in ("ml", "preprocess"):
+            return _import_ml(f"{__name__}.{name}", f"opensoundscape.{name}")
         return _importlib.import_module(f"{__name__}.{name}")
+    if name in _LAZY_ML_NAMES:
+        value = getattr(_import_ml(_LAZY_ML_NAMES[name], name), name)
+        globals()[name] = value  # cache so that __getattr__ is not called again
+        return value
     if name in _DEPRECATED_MODULES:
         target = _DEPRECATED_MODULES[name]
         module = _importlib.import_module(target or f"{__name__}._{name}")
