@@ -82,3 +82,8 @@ broad speculation. Add dated entries; strike through or delete when addressed.
   `n_augmentation_variants` option (BMZ had one), and an `MLPClassifier`-free head interface (any callable).
 - `.opso` bundles embed the backbone file; consider an option to reference external model paths for very large
   backbones, and a hash/version check for the backbone file.
+- Import time: measure and track it in CI (modules loaded, bytes read, `-X importtime` top 10) rather than wall time, which
+  varies 2 to 5x between identical runs. Remaining core costs are pandas, matplotlib and scipy; lazy `pyplot` in
+  `spectrogram.py` / `visualization.py` is the next cheap win. In `ml`, `tqdm.autonotebook` triggers IPython/ipywidgets imports.
+- The zoo's `Perch2ONNX` (and any subclass of the old `ONNXModel`) breaks with the new light `ONNXModel`; consider a deprecated
+  compatibility shim (`SpectrogramClassifier`-style `.preprocessor` property) if downstream breakage matters.

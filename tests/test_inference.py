@@ -21,6 +21,7 @@ from opensoundscape.inference import (
     LiteRTBackbone,
     MLPHead,
     ONNXBackbone,
+    register_backbone_type,
 )
 
 WAV = "tests/audio/veryshort.wav"
@@ -370,3 +371,55 @@ def test_litert_backbone_with_fake_interpreter(monkeypatch):
     assert seen == [(1, 10)] * 3  # one clip per call
     np.testing.assert_allclose(out["embedding"], x[:, :3] * 2)
     assert set(backbone(x, outputs=["label"])) == {"label"}
+
+
+def test_registered_custom_backbone_round_trips_through_save_and_load(tmp_path):
+    """packages (e.g. the model zoo) register their own Backbone types so models can be saved"""
+    from opensoundscape.inference import Backbone
+    from opensoundscape.inference.backbones import BACKBONE_TYPES
+
+    @register_backbone_type
+    class ScaleBackbone(Backbone):
+        type_name = "test.scale_backbone"
+        output_names = ["embedding"]
+
+        def __init__(self, scale=1.0):
+            self.scale = scale
+
+        def forward(self, waveforms):
+            return {
+                "embedding": np.stack([waveforms.sum(1), waveforms.mean(1)], 1)
+                * self.scale
+            }
+
+        def to_bundle(self):
+            return dict(scale=self.scale), b"file-contents"
+
+        @classmethod
+        def from_bundle(cls, config, model_bytes):
+            assert model_bytes == b"file-contents"
+            return cls(**config)
+
+    try:
+        m = FrozenBackboneClassifier(
+            ScaleBackbone(scale=3.0), SR, DUR, embedding_outputs_key="embedding"
+        )
+        ref = m.embed([WAV])
+        m.save(tmp_path / "m.opso")
+        loaded = FrozenBackboneClassifier.load(tmp_path / "m.opso")
+        assert (
+            isinstance(loaded.backbone, ScaleBackbone) and loaded.backbone.scale == 3.0
+        )
+        np.testing.assert_allclose(loaded.embed([WAV]).values, ref.values)
+    finally:
+        BACKBONE_TYPES.pop("test.scale_backbone", None)
+
+
+def test_register_backbone_type_requires_type_name():
+    from opensoundscape.inference import Backbone
+
+    class NoName(Backbone):
+        pass
+
+    with pytest.raises(ValueError, match="type_name"):
+        register_backbone_type(NoName)

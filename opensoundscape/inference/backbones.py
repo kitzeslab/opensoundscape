@@ -10,7 +10,7 @@ To use a model from any other framework, wrap a function with `CallableBackbone`
 subclass `Backbone`.
 """
 
-import io
+import warnings
 
 import numpy as np
 
@@ -269,3 +269,28 @@ class LiteRTBackbone(Backbone):
 
 BACKBONE_TYPES = {cls.type_name: cls for cls in (ONNXBackbone, LiteRTBackbone)}
 """backbone classes that can be saved in and loaded from model bundles, by type name"""
+
+
+def register_backbone_type(cls):
+    """class decorator: allow models using this Backbone subclass to be saved and loaded
+
+    The class must define a unique `type_name` string and implement `to_bundle()` and
+    `from_bundle()`. Packages that define their own backbones (such as the bioacoustics model
+    zoo) use this so that `model.save()` embeds the backbone file and
+    `FrozenBackboneClassifier.load()` can recreate it.
+
+    Example:
+    ```python
+    @register_backbone_type
+    class MyBackbone(Backbone):
+        type_name = "my_package.my_backbone"
+        ...
+    ```
+    """
+    if not cls.type_name:
+        raise ValueError("a registered Backbone class must define `type_name`")
+    existing = BACKBONE_TYPES.get(cls.type_name)
+    if existing is not None and existing is not cls:
+        warnings.warn(f"replacing the registered backbone type {cls.type_name!r}")
+    BACKBONE_TYPES[cls.type_name] = cls
+    return cls

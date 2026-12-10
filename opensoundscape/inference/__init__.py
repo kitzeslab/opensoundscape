@@ -17,6 +17,7 @@ Components:
    fit_head, save, load
  - `ONNXModel`, `LiteRTModel`: convenience classes for ONNX and TFLite files
  - `ONNXBackbone`, `LiteRTBackbone`, `CallableBackbone`, `Backbone`: the frozen model
+   (`register_backbone_type` registers custom backbones so models can be saved and loaded)
  - `MLPHead`: numpy classification head (convertible to and from `MLPClassifier`)
  - `AudioFrontend`: loads, resamples, and pads/trims audio clips
 """
@@ -27,6 +28,7 @@ from opensoundscape.inference.backbones import (
     CallableBackbone,
     LiteRTBackbone,
     ONNXBackbone,
+    register_backbone_type,
 )
 from opensoundscape.inference.frontend import AudioFrontend
 from opensoundscape.inference.heads import MLPHead
@@ -44,6 +46,7 @@ __all__ = [
     "ONNXBackbone",
     "LiteRTBackbone",
     "CallableBackbone",
+    "register_backbone_type",
     "MLPHead",
     "AudioFrontend",
 ]

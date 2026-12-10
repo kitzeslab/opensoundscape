@@ -52,7 +52,7 @@ complete notes and lists of merged pull requests.
   head and settings in one `.opso` file. See `docs/inference_design.md`.
 - **Behavior change:** `opso.ONNXModel` is now a `FrozenBackboneClassifier` and no longer needs torch.
   It is no longer a `SpectrogramClassifier` (no `batch_forward`, `eval`, `train`, `.preprocessor`, hoplite methods);
-  `ONNXModel.from_spectrogram_classifier()` and the `ONNXModel(path)` constructor still work. New `LiteRTModel` for TFLite files.
+  `ONNXModel.from_spectrogram_classifier()` and the `ONNXModel(path)` constructor still work. Code that subclasses `ONNXModel` and uses `self.preprocessor` or sets `self.add_channel_dim` (e.g. the model zoo's `Perch2ONNX`) must pass `frontend=` / `add_channel_dim=` to the constructor instead. New `LiteRTModel` for TFLite files, and `register_backbone_type` for packages that define their own backbones (see `docs/examples/bmz_light_models.py`).
 - Removed unused dependencies `Deprecated`, `llvmlite` and `numba` (no longer needed without librosa).
 - **torchaudio is no longer a dependency**, not even of the `ml` extra. `TorchSpectrogramPreprocessor` uses the new
   `opensoundscape.preprocess.actions.TorchSpectrogram`, `MelScale` and `TorchAmplitudeToDB`, which match

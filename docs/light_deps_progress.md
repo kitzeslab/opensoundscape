@@ -42,7 +42,7 @@ models (ONNX / TFLite) with a light dependency stack.
 | Full suite in dev env | DONE: 1010 passed (1009 + docs-coverage fix); torch-free env with onnx/onnxruntime: 502 passed, 122 skipped. Core-only env (no torch): 480 passed, 119 skipped, 1 xdist-only flake (see ideas log) |
 | CI: core-only job | TODO |
 | README / install docs: describe extras | TODO |
-| Light inference: `opensoundscape.inference` (backbones, `MLPHead`, `AudioFrontend`, `FrozenBackboneClassifier`, `ONNXModel`, `LiteRTModel`); design in [inference_design.md](inference_design.md); `tests/test_inference.py` (21), `tests/test_onnx_model.py`, no-torch test in `test_light_install.py` | DONE (LiteRT only tested with a fake interpreter) |
+| Light inference: `opensoundscape.inference` (backbones, `MLPHead`, `AudioFrontend`, `FrozenBackboneClassifier`, `ONNXModel`, `LiteRTModel`); design in [inference_design.md](inference_design.md); `tests/test_inference.py` (21), `tests/test_onnx_model.py`, no-torch test in `test_light_install.py` | DONE; `LiteRTBackbone` and a custom BirdNET backbone also verified on real Perch v2 / BirdNET .tflite files and ONNX Perch (see inference_design.md, `docs/examples/bmz_light_models.py`) |
 | Remove torchaudio from `ml`: `actions.TorchSpectrogram` / `MelScale` / `TorchAmplitudeToDB`, legacy JSON aliases, `tests/test_torch_transforms.py` (34 tests) | DONE (commit following `4d137f8`) |
 
 ## Implemented changes
@@ -115,7 +115,11 @@ Install footprint and import time:
 | | Before | After |
 |---|---|---|
 | venv size (core dependencies only, site-packages) | ~2.1 GB (full dev env) | **~260 MB** (214 MB venv incl. pytest) |
-| `import opensoundscape` | ~3.3 s (imports torch, librosa, sklearn, wandb, ...) | **~1.0 s** (mostly pandas + matplotlib) |
+| `import opensoundscape`, warm (OS file cache and bytecode cached) | 3.8 to 15 s over 3 runs (earlier single-run figure of 3.3 s was an optimistic best-of-3) | 1.2 to 5 s |
+| `import opensoundscape`, first import (empty bytecode cache, as right after install) | 8.8 to 28.5 s | 3.3 to 5.9 s |
+| modules imported / Python+extension files loaded | 5,162 / 326 MB / 200 extension libraries | 1,699 / 121 MB / 156 extension libraries |
+
+Import-time caveats: timings on this laptop vary by 2 to 5x between identical runs (the old package: 28.5 s then 8.8 s for the same command), and the OS file cache cannot be flushed without root, so a truly cold start (fresh kernel after reboot, network home directory, first load of unsigned libraries on macOS) is not reproduced here and can be much slower, consistent with the ~40 s seen in notebooks. The number of modules and bytes loaded is the more reliable measure: the new import reads about 40% of the old bytes and 33% of the modules. `tqdm.autonotebook` (still used in `ml`) additionally imports IPython/ipywidgets machinery in notebooks.
 
 Caveats: file-cache-warm loads flatter the `soundfile` numbers; short-clip STFT is slightly slower than torch because
 of fixed overhead; scripts used for these numbers were ad hoc (not committed).

@@ -85,6 +85,34 @@ Not covered yet (needed before BMZ can drop `SpectrogramClassifier`): hoplite in
 (`eval`, per-class metrics on a DataFrame of scores), embedding augmentation variants for head training (the old
 `n_augmentation_variants`), `AudioFrontend` serialization of custom steps, and a CAM story (BMZ models report CAMs unsupported).
 
+## Worked example: model-zoo models on the light stack
+
+[`docs/examples/bmz_light_models.py`](examples/bmz_light_models.py) defines four zoo-style classes. Each is configuration on top of
+`FrozenBackboneClassifier`:
+
+| Class | Runtime | How it is defined |
+|---|---|---|
+| `BirdNET` | `ai-edge-litert` | a 40-line `Backbone` subclass (embedding is an intermediate tensor, not a signature output) + `@register_backbone_type` so `save()` embeds the `.tflite` |
+| `Perch2LiteRT` | `ai-edge-litert` | `LiteRTModel(path, sample_rate=32000, sample_duration=5, class_outputs_key="label", frontend=AudioFrontend(..., resample_type="polyphase", peak_level=0.25))` |
+| `Perch2ONNX` | `onnxruntime` | `ONNXModel(path, ..., add_channel_dim=False, frontend=...)` |
+| `PerchV1TF` | `tensorflow` | `CallableBackbone(fn)` around `saved_model.infer_tf` (pattern only, **not run**: TensorFlow is not installed here) |
+
+Tested with the real model files (BirdNET v2.4 FP16 tflite, Perch v2 tflite and ONNX embedding-only), on `birds_10s.wav`:
+
+- **Dependencies:** a fresh venv with `opensoundscape` + `ai-edge-litert` is 236 MB of site-packages (no torch, no torchaudio, no
+  librosa, no numba, no sklearn). `bmz.BirdNET()`-equivalent and `Perch2LiteRT` run in it with `"torch" not in sys.modules`.
+  `Perch2ONNX` runs in an environment with `opensoundscape` + `onnxruntime` only.
+- **Parity with the zoo's current classes** (torch-based `bmz.BirdNET`, `bmz.Perch2LiteRT`, same files, same audio): identical clip index;
+  BirdNET embeddings differ by at most 4e-6 and logits by 3e-5; Perch2LiteRT embeddings by 4e-7 and logits by 5e-6. Perch v2 ONNX and
+  TFLite embeddings agree (cosine similarity 1.0).
+- **Speed:** BirdNET 0.08 s (light) vs 0.11 s (zoo class) for 4 clips; Perch2LiteRT 2.25 s vs 1.94 s for 3 clips (the model dominates).
+- **Save/load:** BirdNET + a numpy head saves as a 23.6 MB `.opso` (the tflite is embedded), reloads and predicts identically, torch-free.
+
+**Compatibility finding:** the zoo's *current* `Perch2ONNX` subclasses `ONNXModel` and then touches `self.preprocessor` and `self.add_channel_dim`
+(inherited from `SpectrogramClassifier`), so it raises `AttributeError` with the new `ONNXModel`. The light `Perch2ONNX` above replaces it
+(`add_channel_dim` is now a constructor argument, preprocessing is the `frontend=`). Any other zoo code that assumes `ONNXModel` is a
+`SpectrogramClassifier` needs the same change.
+
 ## Open questions
 
 1. Should `FrozenBackboneClassifier` also expose the `SpectrogramClassifier` surface via a thin adapter, so existing BMZ
