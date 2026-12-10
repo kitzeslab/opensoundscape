@@ -37,7 +37,6 @@ dependencies = [
 # train and run PyTorch models (SpectrogramClassifier/CNN, Lightning, preprocessing pipelines)
 ml = [
   "torch>=2.8.0",
-  "torchaudio>=2.8.0",
   "torchvision>=0.15.1",
   "lightning>=2.6.6",
   "scikit-learn>=0.24.2",
@@ -80,6 +79,7 @@ build_docs = "opensoundscape.console:build_docs"
 dev = [
   # the full test suite and docs need the optional extras
   "opensoundscape[ml,notebook,ribbit,denoise,librosa]",
+  "torchaudio>=2.8.0",  # only to test parity of our torch transforms and _dsp against torchaudio
   "ipykernel>=5.2.0",
   "jupyterlab>=4.5.10",
   "black==26.10.1",

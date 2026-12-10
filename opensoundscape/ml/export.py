@@ -95,7 +95,7 @@ def to_onnx_program(
         preprocessor_cls=preprocessors.TorchSpectrogramPreprocessor,
         sample_rate=32000,
     )
-    # a list of torchaudio preprocesesing transforms such as Spectrogram, MelSpectrogram, etc.
+    # a list of torch preprocessing transforms (TorchSpectrogram, MelScale, TorchAmplitudeToDB, ...)
     transforms=model.preprocessor["transform"].transforms
 
     # expected number of samples in input audio: 3*32000

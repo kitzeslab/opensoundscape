@@ -45,6 +45,12 @@ complete notes and lists of merged pull requests.
 - The `IPython`, `noisereduce`, `scikit-learn` (`BoxedAnnotations.train_test_split`), `PyWavelets`, `ipywidgets` and
   `plotly` packages are imported only when the feature that needs them is used.
 - Removed unused dependencies `Deprecated`, `llvmlite` and `numba` (no longer needed without librosa).
+- **torchaudio is no longer a dependency**, not even of the `ml` extra. `TorchSpectrogramPreprocessor` uses the new
+  `opensoundscape.preprocess.actions.TorchSpectrogram`, `MelScale` and `TorchAmplitudeToDB`, which match
+  `torchaudio.transforms.{Spectrogram, MelScale, AmplitudeToDB}` (and export to ONNX). Saved preprocessors and models
+  whose JSON refers to `torchaudio.transforms` classes still load. Only pickled models that contain torchaudio objects
+  need torchaudio installed. If you wrote custom transform lists with `torchaudio.transforms.*`, they still work
+  (install torchaudio yourself) or can be replaced with the equivalents above.
 
 ## [v0.13.3]
 

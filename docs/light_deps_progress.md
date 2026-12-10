@@ -39,11 +39,11 @@ models (ONNX / TFLite) with a light dependency stack.
 | Parity tests `tests/test_dsp.py`; light-install tests `tests/test_light_install.py` | DONE (80 tests) |
 | Tests run without torch (conftest skips ML modules, per-test `importorskip`) | DONE |
 | CHANGELOG entry | DONE |
-| Full suite in dev env | DONE: 961 passed. Core-only env (no torch): 480 passed, 119 skipped, 1 xdist-only flake (see ideas log) |
+| Full suite in dev env | DONE: 995 passed; with torchaudio blocked: 955 passed, 40 parity tests skipped. Core-only env (no torch): 480 passed, 119 skipped, 1 xdist-only flake (see ideas log) |
 | CI: core-only job | TODO |
 | README / install docs: describe extras | TODO |
 | Light inference path (`opensoundscape.inference`: ONNX / TFLite without torch) | NOT STARTED |
-| Remove torchaudio from `ml` (preprocess still uses it) | NOT STARTED |
+| Remove torchaudio from `ml`: `actions.TorchSpectrogram` / `MelScale` / `TorchAmplitudeToDB`, legacy JSON aliases, `tests/test_torch_transforms.py` (34 tests) | DONE (commit following `4d137f8`) |
 
 ## Implemented changes
 
@@ -65,6 +65,12 @@ models (ONNX / TFLite) with a light dependency stack.
 - `pyproject.toml`: new core dependency list (adds `soxr`, `pytz`; drops `librosa`, `torch*`, `numba`, `llvmlite`,
   `scikit-learn`, `scikit-image`, `wandb`, `lightning`, `tqdm`, `ipython`, `noisereduce`, `pywavelets`,
   `huggingface_hub`, `Deprecated`); `pandas>=1.3,<3` (see ideas log).
+- **torchaudio removal** (`preprocess/actions.py`, `preprocessors.py`): `TorchSpectrogram` (`torch.stft`, same
+  arguments as torchaudio's), `MelScale` (buffer built with `_dsp.mel_filterbank`, same `fb` and `n_stft` attribute),
+  `TorchAmplitudeToDB`; `deserialize_transform` maps `torchaudio.transforms*` class paths from old JSON to these
+  (dropping parameters they do not take). Parity vs torchaudio: identical outputs (`torch.testing.assert_close`)
+  for the spectrogram and dB transforms, `fb` within 1e-5 for mel (float32 vs float64 construction). torchaudio stays
+  in the `dev` dependency group only to run the parity tests.
 - Behavior differences to be aware of: audio shorter than one window raises `ValueError` (was a torch error); a negative
   `offset` reads only the part of the window that exists, and an offset past the end gives 0 samples (previously decided
   by librosa's audioread fallback); missing files raise `FileNotFoundError` directly.
@@ -119,5 +125,5 @@ of fixed overhead; scripts used for these numbers were ad hoc (not committed).
 1. Add the core-only CI job (`uv sync --locked --no-dev`, install pytest + crowsetta, run the suite; ML test modules skip).
 2. README and `docs/installation/*.md`: explain `[ml]` and the other extras, Colab note.
 3. Run the notebook CI locally for tutorials that use only the core.
-4. Decide on the light inference module (see ideas log) and whether to drop torchaudio from the `ml` extra.
+4. Decide on the light inference module (see ideas log).
 5. Add a `crowsetta` extra; consider `pandas>=3` support so the cap can be lifted.

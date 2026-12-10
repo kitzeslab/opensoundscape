@@ -2796,19 +2796,18 @@ class SpectrogramClassifier(SpectrogramModule):
         Example 3: Writing a custom list of preprocessing transforms
 
         ```python
-        import torchaudio
         from opensoundscape import CNN
-        from opensoundscape.preprocess import preprocessors
+        from opensoundscape.preprocess import actions, preprocessors
         model = CNN("resnet18", classes=[0], sample_duration=5, sample_rate=32000)
-        # custom list of torchaudio and torchvision transforms
+        # custom list of torch and torchvision transforms
         my_transforms = [
-            torchaudio.transforms.Spectrogram(
+            actions.TorchSpectrogram(
                 n_fft=512,
                 win_length=512,
                 hop_length=128,
                 center=False, #highly recommended because default=True will zero-pad, creating extra columns
             ),
-            torchaudio.transforms.AmplitudeToDB(top_db=80),
+            actions.TorchAmplitudeToDB(top_db=80),
         ]
         model.preprocessor = preprocessors.TorchSpectrogramPreprocessor(
             sample_rate=32000,

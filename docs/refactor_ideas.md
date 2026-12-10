@@ -26,9 +26,9 @@ broad speculation. Add dated entries; strike through or delete when addressed.
 - **Light inference module** (`opensoundscape.inference` or similar): Audio -> Spectrogram -> `to_image(np)` ->
   onnxruntime / `ai-edge-litert` -> scores DataFrame, with preprocessing config stored as JSON next to the model file.
   `ONNXModel` currently subclasses `SpectrogramClassifier`, so it needs torch.
-- **Drop torchaudio from `ml`:** `preprocess/actions.py` and `preprocessors.py` use `torchaudio.transforms.{Spectrogram,
-  MelScale, AmplitudeToDB}`. These could be `torch.stft` plus the `_dsp.mel_filterbank` weights; torchaudio is in
-  maintenance mode upstream. `scipy_legacy_spectrogram` still imports torch and scikit-image at top level.
+- ~~**Drop torchaudio from `ml`**~~ (done, see light_deps_progress.md). Remaining from that area:
+  `scipy_legacy_spectrogram` still imports torch and scikit-image at top level; pickled models containing torchaudio
+  transform objects still need torchaudio to unpickle.
 - **Lazy wandb / tqdm in `ml`:** `ml/cnn.py` imports `_logging` (wandb, 55 MB) eagerly. Import on first use.
 - **Own `train_test_split`** (numpy shuffle + optional stratify) so `BoxedAnnotations.train_test_split` needs no
   scikit-learn. Consider whether `metrics` could use a small numpy implementation for common metrics.

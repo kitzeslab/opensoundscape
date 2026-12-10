@@ -636,7 +636,7 @@ class TorchSpectrogramPreprocessor(BasePreprocessor):
 
         audio is resampled to self.sample_rate unless sample_rate is None
 
-        to update the list of torchaudio/torchvision transforms, use:
+        to update the list of torch/torchvision transforms, use:
         self.pipeline['transform'].transforms=[list of torchvision transforms]
 
         Only the contents of the torchvision transforms will be exported to ONNX.
@@ -688,16 +688,15 @@ class TorchSpectrogramPreprocessor(BasePreprocessor):
         Example:
         Initialize with a custom list of transforms:
         ```python
-        import torchaudio
-        from opensoundscape.preprocess import preprocessors
+        from opensoundscape.preprocess import actions, preprocessors
         my_transforms = [
-            torchaudio.transforms.Spectrogram(
+            actions.TorchSpectrogram(
                 n_fft=512,
                 win_length=512,
                 hop_length=128,
                 center=False, #highly recommended because default=True will zero-pad, creating extra columns
             ),
-            torchaudio.transforms.AmplitudeToDB(top_db=80),
+            actions.TorchAmplitudeToDB(top_db=80),
         ]
         preprocessor = preprocessors.TorchSpectrogramPreprocessor(
             sample_rate=32000,
@@ -711,20 +710,19 @@ class TorchSpectrogramPreprocessor(BasePreprocessor):
         self.channels = 1
 
         try:
-            import torchaudio
             import torchvision
         except ImportError:
             raise ImportError(
-                "TorchSpectrogramPreprocessor requires torchaudio and torchvision packages. Please install them to use this preprocessor."
+                "TorchSpectrogramPreprocessor requires the torchvision package. Please install it to use this preprocessor."
             )
 
-        # define an Action that runs a set of torchvision/torchaudio transforms
+        # define an Action that runs a set of torch transforms
         if torch_transforms is None:
             # define default set of torchvision transforms
 
             # spectrogram transform:
             torch_transforms = [
-                torchaudio.transforms.Spectrogram(
+                actions.TorchSpectrogram(
                     n_fft=spec_nfft,
                     win_length=spec_window_length,
                     hop_length=spec_hop_length,
@@ -749,7 +747,7 @@ class TorchSpectrogramPreprocessor(BasePreprocessor):
                 # add an attribute .n_stft so that it can re-load properly
 
             torch_transforms.append(
-                torchaudio.transforms.AmplitudeToDB(top_db=-1 * lower_dB_range),
+                actions.TorchAmplitudeToDB(top_db=-1 * lower_dB_range),
             )
             if bandpass_range is not None and n_mels is None:
                 f_min, f_max = bandpass_range
