@@ -187,12 +187,12 @@ CI runs the core without any adapter's package installed (the core-only job exis
 
 ### Release strategy (which branch goes where)
 
-| Release | Branch / content | Why |
-|---|---|---|
-| **0.13.4** | `develop` + M1a: the algorithmic fix of `BoxedAnnotations.labels_on_index` (same API and outputs, verified against the old implementation) | a user-visible performance bug (75 s for 96k clips); independent of everything else, so it should not wait for the API work |
-| **0.14.0** | `public_api` + `light_deps` (merged on top of 0.13.4): public/advanced/private tiers with deprecation shims, lightweight default install (`[ml]` extra), torch/torchaudio/librosa removed from the core, `pandas<3` cap | stable, tested, and useful on its own. Breaking points are called out in the release notes: torch is no longer installed by default, `ONNXModel` is no longer a `SpectrogramClassifier`, torchaudio-style `Spectrogram.from_audio` kwargs |
-| **0.15.0 (bridge)** | 0.14 + `export_v1`, once the folder format and model contract exist (M3) | `export_v1` writes the 1.0 format, so it cannot be released before that format is defined; users convert models with this release (install `opensoundscape[ml]==0.15`) |
-| **1.0.0rc0** | the `v1` line (M2 to M8) | the restructure |
+| Release             | Branch / content                                                                                                                                                                                                        | Why                                                                                                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.13.5**          | `develop` + M1a: the algorithmic fix of `BoxedAnnotations.labels_on_index` (same API and outputs, verified against the old implementation)                                                                              | a user-visible performance bug (75 s for 96k clips); independent of everything else, so it should not wait for the API work                                                                                                               |
+| **0.14.0**          | `public_api` + `light_deps` (merged on top of 0.13.5): public/advanced/private tiers with deprecation shims, lightweight default install (`[ml]` extra), torch/torchaudio/librosa removed from the core, `pandas<3` cap | stable, tested, and useful on its own. Breaking points are called out in the release notes: torch is no longer installed by default, `ONNXModel` is no longer a `SpectrogramClassifier`, torchaudio-style `Spectrogram.from_audio` kwargs |
+| **0.15.0 (bridge)** | 0.14 + `export_v1`, once the folder format and model contract exist (M3)                                                                                                                                                | `export_v1` writes the 1.0 format, so it cannot be released before that format is defined; users convert models with this release (install `opensoundscape[ml]==0.15`)                                                                    |
+| **1.0.0rc0**        | the `v1` line (M2 to M8)                                                                                                                                                                                                | the restructure                                                                                                                                                                                                                           |
 
 Not all of the current branch should be treated as final in 0.14: the `opensoundscape.inference` package is a **provisional spike** that M3 replaces with `models/`. In 0.14 it is therefore advanced-tier only and documented as
 provisional (`FrozenBackboneClassifier` is not a top-level name; `opso.ONNXModel` stays top-level because it already was). The zoo ports to it in lockstep and again at rc0, which is acceptable because the same people control both.
@@ -208,6 +208,8 @@ The working documents (`docs/v1_*.md`, `light_deps_progress.md`, `refactor_ideas
 
 ## 10. Sequence and exit criteria
 
+Progress: **M0 done** ([v1_inventory.md](v1_inventory.md)); **M1a done** (branch `perf/clip-labels`, merged into `light_deps`: `labels_on_index` 96k clips 75 s -> 0.02 s, 1.2M clips 0.25 s, outputs identical to the old algorithm).
+
 | Milestone | Content | Exit criteria |
 |---|---|---|
 | M0 | Inventory and ADRs: complete coupling table (4), method sorting of `SpectrogramClassifier`, list of tier-1 changes | reviewed |
@@ -220,7 +222,7 @@ The working documents (`docs/v1_*.md`, `light_deps_progress.md`, `refactor_ideas
 | M7 | Bridge release 0.15 with `export_v1`; zoo migration; docs and tutorials rewritten | all compat fixtures export and match; zoo CI green against rc |
 | M8 | API freeze review (tiers, griffe snapshot), deprecation clean-up, `1.0.0rc0` | docs coverage, public-API tests, install-size and import-time budgets enforced in CI |
 
-M1 and M2 are independent of each other and of the contract. M1a (the algorithmic fix) ships first from `develop` as 0.13.4; the rest of M1 and M2 can ship in 0.14 or 0.15 if ready.
+M1 and M2 are independent of each other and of the contract. M1a (the algorithmic fix) ships first from `develop` as 0.13.5; the rest of M1 and M2 can ship in 0.14 or 0.15 if ready.
 
 ## 11. Budgets enforced in CI from M3
 

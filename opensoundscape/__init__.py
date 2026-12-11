@@ -19,7 +19,7 @@ API tiers
 See the "API stability" page of the documentation for details.
 """
 
-__version__ = "0.13.3"
+__version__ = "0.13.4"
 
 import importlib as _importlib
 import sys as _sys

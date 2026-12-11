@@ -1,0 +1,121 @@
+# Release OpenSoundscape to GitHub and PyPI.
+# Full instructions: "Release protocol" in docs/installation/contributors.md
+#
+# 1. Pushing a tag such as v0.13.4 builds the package, runs the tests against the
+#    built wheel, and creates a DRAFT GitHub release with the built files attached.
+# 2. A maintainer edits the draft's description and clicks "Publish release".
+# 3. That uploads the files attached to the release (not a new build) to PyPI.
+#
+# PyPI's trusted publisher settings refer to this file's name (release.yml) and to the
+# environment name (pypi): if you rename either one, update the settings on PyPI too.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  release:
+    types: [published]
+
+permissions: {} # each job requests only the permissions it needs
+
+env:
+  TAG: ${{ github.ref_name }} # e.g. v0.13.4, for both tag pushes and releases
+
+jobs:
+  # ---- runs when a version tag is pushed ----
+  build:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, to check that the tag is on master
+          persist-credentials: false
+      - name: Check that the tagged commit is on master
+        run: |
+          git merge-base --is-ancestor HEAD origin/master || {
+            echo "::error::$TAG is not on master. Merge to master, then tag the merge commit."
+            exit 1
+          }
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: false # build releases from scratch
+      - name: Build package
+        run: uv build
+      - name: Check that the tag matches the package version
+        run: |
+          VERSION="${TAG#v}"
+          if [ ! -f "dist/opensoundscape-$VERSION-py3-none-any.whl" ] ||
+             [ ! -f "dist/opensoundscape-$VERSION.tar.gz" ]; then
+            echo "::error::Tag $TAG does not match __version__ in opensoundscape/__init__.py"
+            ls dist
+            exit 1
+          fi
+      # The remaining checks match the Ubuntu job in ci.yml
+      - name: Smoke test wheel in a clean environment
+        run: |
+          WHEEL=$(ls "$PWD"/dist/*.whl)
+          cd "$RUNNER_TEMP"  # otherwise Python imports the local source
+          uv run --isolated --no-project --with "$WHEEL" python -c "import opensoundscape"
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1 ffmpeg
+      - name: Install dependencies (not opensoundscape itself)
+        run: uv sync --locked --no-install-project
+      - name: Install wheel and run tests against it
+        run: |
+          uv pip install --no-deps dist/*.whl
+          uv run --no-sync pytest -n auto --durations=15  # --no-sync: keep the wheel installed
+      - name: Save the tested files for the draft release
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "$TAG" --generate-notes
+
+  # ---- runs when a maintainer publishes the draft release ----
+  publish:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read # download the files attached to the release
+      id-token: write # authenticate to PyPI by trusted publishing (no API token)
+    steps:
+      # fails if the release has no attached files, e.g. if it was created by hand
+      - name: Download the files attached to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${TAG#v}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "opensoundscape-$VERSION-py3-none-any.whl" \
+            --pattern "opensoundscape-$VERSION.tar.gz"
+          # both files must be present
+          ls "dist/opensoundscape-$VERSION-py3-none-any.whl" "dist/opensoundscape-$VERSION.tar.gz"
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

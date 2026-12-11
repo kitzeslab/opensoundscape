@@ -61,7 +61,18 @@ complete notes and lists of merged pull requests.
   need torchaudio installed. If you wrote custom transform lists with `torchaudio.transforms.*`, they still work
   (install torchaudio yourself) or can be replaced with the equivalents above.
 
-## [v0.13.3]
+### Fixed
+
+- `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned
+  the whole clip table, so time grew with annotations x clips (about 75 s for 96,000 clips and 32,000 annotations). It now matches annotations
+  to clips file by file with numpy and scales linearly: the same 96,000 clips take 0.02 s, and 1.2 million clips with 400,000 annotations take 0.25 s.
+  Results are identical to the previous implementation (checked on randomized inputs for every `return_type` and option), except that duplicate class names in
+  `class_subset` now raise a `ValueError`, and annotations whose end time is before the start time no longer raise an `AssertionError` (they never label a clip).
+  `warn_no_annotations=True` is also much faster.
+
+## [v0.13.4]
+
+>Note: v0.13.3 was yanked from PyPI because its distributables were broken due to a gitignored module. It was otherwise equivalent to v0.13.4.
 
 ### Fixed
 
