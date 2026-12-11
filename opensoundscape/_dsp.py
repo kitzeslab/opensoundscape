@@ -35,7 +35,14 @@ _STFT_THREADING_MIN_ELEMENTS = 2**22
 
 
 def _float_dtype(x):
-    """float32 and float64 are preserved; anything else becomes float32"""
+    """choose the floating point type to compute in
+
+    Args:
+        x: array-like of samples
+
+    Returns:
+        numpy dtype: the input's dtype if it is float32 or float64, otherwise float32
+    """
     x = np.asarray(x)
     return x.dtype if x.dtype in (np.float32, np.float64) else np.dtype(np.float32)
 
@@ -59,14 +66,17 @@ def get_window(window_samples, window="hann"):
     Returns:
         1d float64 numpy array of length window_samples
     """
+    # default to the Hann window
     if window is None:
         window = "hann"
+    # build the window from a function, a scipy window name/tuple, or an explicit array
     if callable(window):
         w = np.asarray(window(window_samples), dtype=np.float64)
     elif isinstance(window, (str, tuple)):
         w = scipy.signal.get_window(window, window_samples, fftbins=True)
     else:
         w = np.asarray(window, dtype=np.float64)
+    # raise an error if the window does not have the requested length
     if w.shape != (window_samples,):
         raise ValueError(
             f"window must have shape ({window_samples},), got shape {w.shape}"
@@ -106,10 +116,12 @@ def power_spectrogram(
         2d array with shape (fft_size // 2 + 1, n_windows), or (n_out, n_windows) if
         `transform` is provided
     """
+    # compute in float32 or float64, matching the input where possible
     samples = np.asarray(samples)
     dtype = _float_dtype(samples)
     samples = samples.astype(dtype, copy=False)
     fft_size = window_samples if fft_size is None else fft_size
+    # raise errors for settings that cannot produce a spectrogram
     if fft_size < window_samples:
         raise ValueError(
             f"fft_size ({fft_size}) must be >= window_samples ({window_samples})"
@@ -122,25 +134,33 @@ def power_spectrogram(
             f"fft_size={fft_size}: the signal is shorter than one window."
         )
 
+    # build the window, zero-padded on both sides if the fft is longer than the window
     w = get_window(window_samples, window)
     if fft_size > window_samples:
         pad_left = (fft_size - window_samples) // 2
         w = np.pad(w, (pad_left, fft_size - window_samples - pad_left))
     w = w.astype(dtype)
 
+    # number of complete windows, how many to process at a time (to bound memory use),
+    # and whether the FFT is large enough to be worth running multi-threaded
     n_frames = (len(samples) - fft_size) // hop_samples + 1
     out = None
     chunk = max(1, _STFT_CHUNK_ELEMENTS // fft_size)
     workers = -1 if n_frames * fft_size >= _STFT_THREADING_MIN_ELEMENTS else None
 
+    # compute the spectrogram one chunk of windows at a time
     for start in range(0, n_frames, chunk):
         stop = min(n_frames, start + chunk)
+        # view of the samples covering this chunk, as overlapping windows (no copy)
         segment = samples[start * hop_samples : (stop - 1) * hop_samples + fft_size]
         frames = sliding_window_view(segment, fft_size)[::hop_samples]
+        # window each frame, FFT it, and convert to power (frequency x time)
         X = scipy.fft.rfft(frames * w, axis=-1, workers=workers)
         power = ((X.real**2 + X.imag**2) * scale).T
+        # optionally reduce the chunk (e.g. to mel bands) before storing it
         if transform is not None:
             power = transform(power)
+        # allocate the output once the number of output rows is known
         if out is None:
             out = np.empty((power.shape[0], n_frames), dtype=power.dtype)
         out[:, start:stop] = power
@@ -148,9 +168,20 @@ def power_spectrogram(
 
 
 def _hz_to_mel(freq, mel_scale):
+    """convert frequencies in Hz to mels
+
+    Args:
+        freq: frequency or array of frequencies (Hz)
+        mel_scale: "htk" or "slaney"
+
+    Returns:
+        float64 array of the same shape, in mels
+    """
     freq = np.asarray(freq, dtype=np.float64)
+    # HTK mel scale: a single logarithmic formula
     if mel_scale == "htk":
         return 2595.0 * np.log10(1.0 + freq / 700.0)
+    # Slaney mel scale: linear below 1000 Hz, logarithmic above
     f_sp, min_log_hz = 200.0 / 3, 1000.0
     min_log_mel = min_log_hz / f_sp
     logstep = np.log(6.4) / 27.0
@@ -162,9 +193,20 @@ def _hz_to_mel(freq, mel_scale):
 
 
 def _mel_to_hz(mels, mel_scale):
+    """convert mels to frequencies in Hz (inverse of `_hz_to_mel`)
+
+    Args:
+        mels: value or array of values in mels
+        mel_scale: "htk" or "slaney"
+
+    Returns:
+        float64 array of the same shape, in Hz
+    """
     mels = np.asarray(mels, dtype=np.float64)
+    # HTK mel scale inverse
     if mel_scale == "htk":
         return 700.0 * (10.0 ** (mels / 2595.0) - 1.0)
+    # Slaney mel scale inverse: linear below 1000 Hz, logarithmic above
     f_sp, min_log_hz = 200.0 / 3, 1000.0
     min_log_mel = min_log_hz / f_sp
     logstep = np.log(6.4) / 27.0
@@ -176,12 +218,22 @@ def _mel_to_hz(mels, mel_scale):
 
 
 def _check_mel_scale(mel_scale):
+    """raise a ValueError unless mel_scale is "htk" or "slaney" """
     if mel_scale not in ("htk", "slaney"):
         raise ValueError(f"mel_scale must be 'htk' or 'slaney', got {mel_scale!r}")
 
 
 def mel_frequencies(n_mels, f_min, f_max, mel_scale="htk"):
-    """center frequencies (Hz) of n_mels mel bands, equivalent to librosa.mel_frequencies"""
+    """frequencies (Hz) equally spaced on the mel scale; equivalent to librosa.mel_frequencies
+
+    Args:
+        n_mels: number of frequencies to return
+        f_min, f_max: lowest and highest frequency (Hz)
+        mel_scale: "htk" or "slaney"
+
+    Returns:
+        1d float64 array of length n_mels, in Hz
+    """
     _check_mel_scale(mel_scale)
     mels = np.linspace(
         _hz_to_mel(f_min, mel_scale), _hz_to_mel(f_max, mel_scale), n_mels
@@ -208,18 +260,23 @@ def mel_filterbank(
     _check_mel_scale(mel_scale)
     if norm not in (None, "slaney"):
         raise ValueError(f"norm must be None or 'slaney', got {norm!r}")
+    # frequency (Hz) of each fft bin
     all_freqs = np.linspace(0, sample_rate // 2, n_freqs)
+    # band edges: n_mels + 2 points equally spaced on the mel scale (each triangle spans 3)
     f_pts = _mel_to_hz(
         np.linspace(
             _hz_to_mel(f_min, mel_scale), _hz_to_mel(f_max, mel_scale), n_mels + 2
         ),
         mel_scale,
     )
+    # each triangle rises linearly from its left edge to its center ("up") and falls to its
+    # right edge ("down"); the filter is the lower of the two lines, clipped at zero
     f_diff = f_pts[1:] - f_pts[:-1]
     slopes = f_pts[None, :] - all_freqs[:, None]
     down = -slopes[:, :-2] / f_diff[:-1]
     up = slopes[:, 2:] / f_diff[1:]
     fb = np.maximum(0.0, np.minimum(down, up))
+    # optionally divide each band by its width so that bands have equal area
     if norm == "slaney":
         fb *= (2.0 / (f_pts[2 : n_mels + 2] - f_pts[:n_mels]))[None, :]
     return fb
@@ -236,7 +293,17 @@ def pcen(S, sr, hop_length, **kwargs):
     arguments (gain, bias, power, time_constant, eps, b) are implemented here; if any other
     librosa.pcen argument is passed (e.g. max_size, ref, zi) this function calls librosa,
     which must then be installed.
+
+    Args:
+        S: power spectrogram with shape (frequency, time)
+        sr: sample rate of the audio (Hz)
+        hop_length: samples between spectrogram frames
+        **kwargs: arguments of librosa.pcen
+
+    Returns:
+        array with the same shape as S
     """
+    # hand off to librosa for arguments that are not implemented here
     if not set(kwargs) <= _PCEN_NATIVE_KWARGS:
         try:
             import librosa
@@ -247,12 +314,14 @@ def pcen(S, sr, hop_length, **kwargs):
             ) from exc
         return librosa.pcen(S=S, sr=sr, hop_length=hop_length, **kwargs)
 
+    # read the settings, using librosa's defaults
     gain = kwargs.get("gain", 0.98)
     bias = kwargs.get("bias", 2)
     power = kwargs.get("power", 0.5)
     time_constant = kwargs.get("time_constant", 0.4)
     eps = kwargs.get("eps", 1e-6)
     b = kwargs.get("b", None)
+    # raise an error for values outside the allowed ranges
     for name, value, strict in (
         ("power", power, False),
         ("gain", gain, False),
@@ -264,18 +333,22 @@ def pcen(S, sr, hop_length, **kwargs):
             raise ValueError(
                 f"{name}={value} must be {'positive' if strict else 'non-negative'}"
             )
+    # smoothing coefficient of the first-order filter, from the time constant unless given
     if b is None:
         t_frames = time_constant * sr / float(hop_length)
         b = (np.sqrt(1 + 4 * t_frames**2) - 1) / (2 * t_frames**2)
     if not 0 <= b <= 1:
         raise ValueError(f"b={b} must be between 0 and 1")
 
+    # use magnitudes if given a complex spectrogram
     S = np.asarray(S)
     if np.iscomplexobj(S):
         S = np.abs(S)
     # (librosa does not scale the initial filter state by the first frame)
     zi = scipy.signal.lfilter_zi([b], [1, b - 1]).reshape([1] * S.ndim)
+    # smooth each frequency band over time (the "automatic gain control" of PCEN)
     S_smooth, _ = scipy.signal.lfilter([b], [1, b - 1], S, zi=zi, axis=-1)
+    # divide by the smoothed energy (as a negative power), then compress with a root
     smooth = np.exp(-gain * (np.log(eps) + np.log1p(S_smooth / eps)))
     if power == 0:
         return np.log1p(S * smooth)
@@ -291,17 +364,22 @@ def resize_bilinear(image, height, width):
     (no antialiasing, so downsampling by large factors aliases).
     Returns a float32 array.
     """
+    # (image has shape (channels, h, w))
     image = np.asarray(image, dtype=np.float32)
     _, h, w = image.shape
 
     def _indices(n_in, n_out):
+        """for each output position: the two neighboring input positions and the weight of the
+        second one (pixel centers are aligned, as in align_corners=False)"""
         src = np.clip((np.arange(n_out) + 0.5) * n_in / n_out - 0.5, 0, None)
         lo = np.minimum(np.floor(src).astype(np.intp), n_in - 1)
         hi = np.minimum(lo + 1, n_in - 1)
         return lo, hi, (src - lo).astype(np.float32)
 
+    # neighbors and weights along the vertical and horizontal axes
     y0, y1, wy = _indices(h, height)
     x0, x1, wx = _indices(w, width)
+    # interpolate vertically first, then horizontally
     rows = (
         image[:, y0, :] * (1 - wy)[None, :, None] + image[:, y1, :] * wy[None, :, None]
     )
@@ -331,9 +409,14 @@ def resample(samples, orig_sr, target_sr, res_type="soxr_hq"):
             librosa.resample, which must then be installed.
 
     The output has ceil(n * target_sr / orig_sr) samples (as in librosa).
+
+    Returns:
+        resampled array with the same number of dimensions as `samples`
     """
+    # nothing to do if the sample rates already match
     if orig_sr == target_sr:
         return samples
+    # resampling methods that soxr does not provide are done by librosa
     if res_type not in _SOXR_QUALITY:
         try:
             import librosa
@@ -346,6 +429,7 @@ def resample(samples, orig_sr, target_sr, res_type="soxr_hq"):
             samples, orig_sr=orig_sr, target_sr=target_sr, res_type=res_type
         )
 
+    # soxr works on float32/float64 arrays
     samples = np.asarray(samples)
     if samples.dtype not in (np.float32, np.float64):
         samples = samples.astype(np.float32)
@@ -354,6 +438,8 @@ def resample(samples, orig_sr, target_sr, res_type="soxr_hq"):
         out = soxr.resample(samples, orig_sr, target_sr, quality=quality)
     else:  # soxr expects (n_samples, channels)
         out = soxr.resample(samples.T, orig_sr, target_sr, quality=quality).T
+    # soxr rounds the output length down; match librosa's convention (round up) by trimming
+    # or zero-padding the end to the expected length
     n_out = int(np.ceil(samples.shape[-1] * float(target_sr) / orig_sr))
     if out.shape[-1] >= n_out:
         return np.ascontiguousarray(out[..., :n_out])
@@ -362,7 +448,14 @@ def resample(samples, orig_sr, target_sr, res_type="soxr_hq"):
 
 
 def to_mono(samples):
-    """average channels of an array with shape (channels, n); 1d input is returned as is"""
+    """mix multi-channel audio down to one channel
+
+    Args:
+        samples: array with shape (channels, n), or a 1d array of samples
+
+    Returns:
+        1d array: the mean over channels (a 1d input is returned unchanged)
+    """
     samples = np.asarray(samples)
     return samples if samples.ndim <= 1 else np.mean(samples, axis=0)
 
@@ -389,10 +482,12 @@ def load_samples(
         desired). Samples are float64 because soundfile cannot read float32 from some
         formats (https://github.com/bastibe/python-soundfile/issues/349).
     """
+    # raise a clear error for missing files (instead of falling back to librosa)
     if isinstance(path, (str, os.PathLike)) and not os.path.exists(path):
         raise FileNotFoundError(f"No such audio file: {path}")
     try:
         with soundfile.SoundFile(path) as sf_desc:
+            # convert the requested offset and duration from seconds to samples
             sr_native = sf_desc.samplerate
             start = int(offset * sr_native) if offset else 0
             n_frames = int(duration * sr_native) if duration is not None else -1
@@ -406,6 +501,8 @@ def load_samples(
             sf_desc.seek(min(start, sf_desc.frames))
             samples = sf_desc.read(frames=n_frames, dtype="float64", always_2d=False).T
     except soundfile.LibsndfileError as exc:
+        # soundfile could not decode the file: try librosa (which can use ffmpeg), or
+        # re-raise soundfile's error if librosa is not installed
         try:
             import librosa
         except ImportError:
@@ -420,6 +517,7 @@ def load_samples(
             dtype=None,
         )
 
+    # mix down to one channel and resample, if requested
     if mono:
         samples = to_mono(samples)
     if sample_rate is not None:
@@ -433,12 +531,20 @@ def get_duration(path):
     """duration (seconds) of an audio file, equivalent to librosa.get_duration(path=path)
 
     Uses soundfile; for files it cannot read, uses librosa (if installed).
+
+    Args:
+        path: path to an audio file
+
+    Returns:
+        duration in seconds (float)
     """
+    # raise a clear error for missing files
     if isinstance(path, (str, os.PathLike)) and not os.path.exists(path):
         raise FileNotFoundError(f"No such audio file: {path}")
     try:
         return soundfile.info(str(path)).duration
     except soundfile.LibsndfileError as exc:
+        # soundfile cannot read this format: ask librosa, or re-raise if it is not installed
         try:
             import librosa
         except ImportError:

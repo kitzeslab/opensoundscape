@@ -26,7 +26,16 @@ def check_crowsetta_installed():
 
 
 def bbox_to_df(bbox, audio_file, annotation_file):
-    """one-row annotation DataFrame from a crowsetta.BBox"""
+    """convert a crowsetta.BBox to an annotation DataFrame
+
+    Args:
+        bbox: crowsetta.BBox object
+        audio_file: path of the annotated audio file
+        annotation_file: path of the file the annotation came from
+
+    Returns:
+        DataFrame with one row and the standard annotation columns
+    """
     return pd.DataFrame(
         {
             "audio_file": audio_file,
@@ -46,6 +55,14 @@ def sequence_to_df(seq, audio_file, annotation_file):
 
     Retains the Sequence's `.onset_samples` and `.offset_samples` as columns
     `onset_sample` and `offset_sample`.
+
+    Args:
+        seq: crowsetta.Sequence object
+        audio_file: path of the annotated audio file
+        annotation_file: path of the file the annotation came from
+
+    Returns:
+        DataFrame with one row per element of the sequence
     """
     return pd.DataFrame(
         {
@@ -65,17 +82,27 @@ def sequence_to_df(seq, audio_file, annotation_file):
 def annotations_to_df(annotations):
     """annotation DataFrame from a crowsetta.Annotation or list of them
 
-    See `BoxedAnnotations.from_crowsetta`. Returns an empty table with the standard columns
-    if there are no annotations.
+    See `BoxedAnnotations.from_crowsetta`.
+
+    Args:
+        annotations: crowsetta.Annotation or list of them
+
+    Returns:
+        DataFrame with the standard annotation columns plus `annotation_id` (position of the
+        Annotation in the list) and, for sequences, `sequence_id`; an empty table with the
+        standard columns if there are no annotations
     """
     check_crowsetta_installed()
+    # a single Annotation is treated as a list of one
     if type(annotations) == crowsetta.Annotation:
         annotations = [annotations]
+    # convert each Annotation's boxes or sequences to rows, then combine them
     dfs = []
     for ann_i, ann in enumerate(annotations):
         assert (
             type(ann) == crowsetta.Annotation
         ), f"`annotations` must be a list of crowsetta.Annotations objects, got {type(ann)}"
+        # an Annotation has either bounding boxes (time-frequency) or sequences (time only)
         if hasattr(ann, "bboxes"):
             for bbox in ann.bboxes:
                 d = bbox_to_df(bbox, ann.notated_path, ann.annot_path)
@@ -88,6 +115,7 @@ def annotations_to_df(annotations):
                 d["sequence_id"] = seq_i  # keep record of sequence number
                 d["annotation_id"] = ann_i
                 dfs.append(d)
+    # no annotations: return an empty table that still has the standard columns
     if not dfs:
         return pd.DataFrame(
             columns=[
@@ -106,14 +134,24 @@ def annotations_to_df(annotations):
 def df_to_annotations(
     df, mode="bbox", ignore_annotation_id=False, ignore_sequence_id=False
 ):
-    """list of crowsetta.Annotation objects from an annotation DataFrame
+    """convert an annotation DataFrame to crowsetta.Annotation objects
 
     See `BoxedAnnotations.to_crowsetta` for details of the arguments.
+
+    Args:
+        df: annotation DataFrame with columns audio_file, annotation_file, annotation,
+            start_time, end_time, low_f, high_f
+        mode: "bbox" or "sequence"
+        ignore_annotation_id, ignore_sequence_id: see `BoxedAnnotations.to_crowsetta`
+
+    Returns:
+        list of crowsetta.Annotation objects, one per unique combination of audio file,
+        annotation file and (unless ignored) annotation_id
     """
     check_crowsetta_installed()  # raise helpful error if optional dependency not installed
     assert mode in ("bbox", "sequence"), "invalid mode, choose 'bbox' or 'sequence'"
 
-    ann_objects = []  # we plan to return a list of crowsetta.Annotation objects
+    ann_objects = []  # the crowsetta.Annotation objects to return
 
     # iterate through each unique combination of audio file and annotation file
     for aud_file, ann_file in list(
@@ -164,7 +202,15 @@ def df_to_annotations(
 
 
 def df_to_crowsetta_sequence(df):
-    """create a crowsetta.Sequence from BoxedAnnotations style dataframe"""
+    """convert annotation rows to a crowsetta.Sequence
+
+    Args:
+        df: annotation DataFrame (the rows of one sequence)
+
+    Returns:
+        crowsetta.Sequence with onsets/offsets in seconds, labels, and sample onsets/offsets
+        if the columns `onset_sample` / `offset_sample` exist
+    """
     check_crowsetta_installed()  # raise helpful error if optional dependency not installed
     return crowsetta.Sequence.from_dict(
         {
@@ -172,7 +218,7 @@ def df_to_crowsetta_sequence(df):
                 df["onset_sample"].values if "onset_sample" in df.columns else None
             ),
             "offset_samples": (
-                df["offset_samples"].values if "offset_samples" in df.columns else None
+                df["offset_sample"].values if "offset_sample" in df.columns else None
             ),
             "onsets_s": df["start_time"].astype(float).values,
             "offsets_s": df["end_time"].astype(float).values,
@@ -182,12 +228,19 @@ def df_to_crowsetta_sequence(df):
 
 
 def df_to_crowsetta_bboxes(df):
-    """create list of crowsetta.BBoxes from BoxedAnnotations style dataframe"""
+    """convert annotation rows to crowsetta.BBox objects
+
+    Args:
+        df: annotation DataFrame (the rows of one Annotation)
+
+    Returns:
+        list of crowsetta.BBox, one per row
+    """
     check_crowsetta_installed()  # raise helpful error if optional dependency not installed
     # ensure we have a unique index
     df = df.reset_index(drop=True)
 
-    # create crowsetta Annotation object
+    # one BBox per row
     return [
         crowsetta.BBox(
             label=df.at[i, "annotation"],

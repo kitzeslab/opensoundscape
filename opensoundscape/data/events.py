@@ -57,6 +57,7 @@ class Events:
         extra=None,
         column_order=None,
     ):
+        # store each column as a numpy array of a compact dtype
         self.file_ids = np.asarray(file_ids, dtype=np.int32)
         self.start = np.asarray(start, dtype=np.float64)
         self.end = np.asarray(end, dtype=np.float64)
@@ -69,6 +70,8 @@ class Events:
         self.extra = (
             {} if extra is None else {k: np.asarray(v) for k, v in extra.items()}
         )
+        # raise errors if the columns are inconsistent: all must be 1-d with one entry per event,
+        # and file/label ids must point into the `files` / `labels` lists (or be -1 for missing)
         n = len(self.file_ids)
         arrays = [self.start, self.end, self.low_f, self.high_f, self.label_ids]
         arrays += [] if self.score is None else [self.score]
@@ -81,6 +84,7 @@ class Events:
             self.label_ids.max() >= len(self.labels) or self.label_ids.min() < -1
         ):
             raise ValueError("label_ids must index into `labels` (or be -1)")
+        # remember the original DataFrame column order, so that to_pandas() can reproduce it
         self._column_order = None if column_order is None else list(column_order)
 
     # ------------------------------------------------------------------ constructors
@@ -90,15 +94,25 @@ class Events:
 
         Missing core columns are filled with NaN; columns other than the core ones and
         `score_col` are kept in `.extra`.
+
+        Args:
+            df: DataFrame with columns like `BoxedAnnotations.df`
+            score_col: name of the column with detection scores, if present
+
+        Returns:
+            Events
         """
         n = len(df)
 
         def column(name, default=np.nan):
+            """the column as an array, or an array of `default` if the column is missing"""
             return df[name].to_numpy() if name in df else np.full(n, default)
 
+        # give each distinct file and label an integer id (-1 for missing values)
         files = pd.Series(column("audio_file", None), dtype=object)
         file_codes, unique_files = pd.factorize(files.where(files.notna(), None))
         label_codes, unique_labels = pd.factorize(pd.Series(column("annotation", None)))
+        # columns that are not part of the core layout are kept as they are
         extra_cols = [
             c for c in df.columns if c not in _CORE_COLUMNS and c != score_col
         ]
@@ -120,19 +134,27 @@ class Events:
     @property
     def file_paths(self):
         """object array with the audio file of each event (None where missing)"""
+        # append None so that id -1 (missing) selects it
         paths = np.asarray(self.files + [None], dtype=object)
-        return paths[self.file_ids]  # -1 selects the appended None
+        return paths[self.file_ids]
 
     @property
     def label_names(self):
         """object array with the label of each event (None where missing)"""
+        # append None so that id -1 (missing) selects it
         names = np.asarray(self.labels + [None], dtype=object)
         return names[self.label_ids]
 
     def to_pandas(self):
-        """DataFrame in the layout of `BoxedAnnotations.df` (RangeIndex)"""
+        """convert to a DataFrame in the layout of `BoxedAnnotations.df` (default integer index)
+
+        Returns:
+            DataFrame with one row per event; missing files and labels are NaN
+        """
+        # expand file and label ids back to values
         files = pd.Series(self.file_paths, dtype=object)
         labels = pd.Series(self.label_names, dtype=object)
+        # core columns first, then the optional score and any extra columns
         cols = {
             "audio_file": files.where(files.notna(), np.nan).to_numpy(),
             "annotation": labels.where(labels.notna(), np.nan).to_numpy(),
@@ -145,6 +167,7 @@ class Events:
             cols["score"] = self.score
         cols.update(self.extra)
         df = pd.DataFrame(cols)
+        # restore the original column order when the set of columns is unchanged
         if self._column_order is not None and set(self._column_order) == set(
             df.columns
         ):
@@ -158,10 +181,13 @@ class Events:
         return self.end - self.start
 
     def __len__(self):
+        """number of events"""
         return len(self.file_ids)
 
     def __getitem__(self, key):
-        """a slice, integer array or boolean mask gives a new Events (sharing file and label lists)"""
+        """select events: a slice, integer array, boolean mask or single position gives a new
+        Events (sharing the file and label lists)"""
+        # a single position is returned as a table of one event
         if isinstance(key, (int, np.integer)):
             key = slice(key, key + 1 if key != -1 else None)
         return Events(
@@ -180,15 +206,24 @@ class Events:
 
     @classmethod
     def concat(cls, events_list):
-        """concatenate several Events tables"""
+        """concatenate several Events tables into one
+
+        Args:
+            events_list: iterable of Events
+
+        Returns:
+            Events with all events in order (empty if the list is empty)
+        """
         events_list = list(events_list)
         if not events_list:
             return cls.from_pandas(pd.DataFrame())
+        # go through DataFrames so that files and labels are merged and renumbered
         df = pd.concat([e.to_pandas() for e in events_list], ignore_index=True)
         return cls.from_pandas(df)
 
     def equals(self, other):
         """True if the two tables have identical content (compared through `to_pandas()`)"""
+        # compare as DataFrames, which treats missing values and column order consistently
         if not isinstance(other, Events) or len(self) != len(other):
             return False
         try:
@@ -225,11 +260,12 @@ class Events:
         Returns:
             `Scores` with boolean values of shape (n_clips, n_classes)
         """
+        # default classes: the labels used by events, in order of first appearance
         if classes is None:
             used = np.unique(self.label_ids[self.label_ids >= 0])
-            # in order of first appearance among events
             first = {i: np.flatnonzero(self.label_ids == i)[0] for i in used}
             classes = [self.labels[i] for i in sorted(used, key=first.get)]
+        # raise an error if a class is listed twice, since its column would be ambiguous
         classes = list(classes)
         class_index = pd.Index(classes)
         if not class_index.is_unique:
@@ -241,6 +277,8 @@ class Events:
         file_to_code = pd.Index(clips.files).get_indexer(self.files)
         event_codes = np.where(self.file_ids >= 0, file_to_code[self.file_ids], -1)
 
+        # find all (event, clip) pairs that overlap enough, ignoring events whose label is
+        # not one of the classes
         keep = event_class >= 0
         ann_pos, clip_pos = match_intervals(
             clips.file_ids,
@@ -252,6 +290,7 @@ class Events:
             min_label_overlap,
             min_label_fraction,
         )
+        # mark each matching (clip, class) as positive
         hits = np.zeros((len(clips), len(classes)), dtype=bool)
         hits[clip_pos, event_class[keep][ann_pos]] = True
         return Scores(clips, hits, classes)

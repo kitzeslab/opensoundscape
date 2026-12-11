@@ -52,12 +52,16 @@ def test_matches_legacy_audio_preprocessor():
     from opensoundscape.preprocess.preprocessors import AudioPreprocessor
     from opensoundscape.sample import AudioSample
 
-    for kw in [dict(), dict(peak_level=0.25, resample_type="soxr_vhq")]:
-        old = AudioPreprocessor(sample_duration=3.0, sample_rate=32000, **kw)
-        new = audio_preprocessor(3.0, 32000, **kw)
-        for path, start in [(WAV, 0), (LONG, 5.0)]:
-            ref = old.forward(AudioSample(path, start_time=start, duration=3.0)).data
-            np.testing.assert_array_equal(new((path, start)).samples, ref.samples)
+    old = AudioPreprocessor(sample_duration=3.0, sample_rate=32000)
+    new = audio_preprocessor(3.0, 32000)
+    new_peak = audio_preprocessor(3.0, 32000, peak_level=0.25)
+    for path, start in [(WAV, 0), (LONG, 5.0)]:
+        ref = old.forward(AudioSample(path, start_time=start, duration=3.0)).data
+        np.testing.assert_array_equal(new((path, start)).samples, ref.samples)
+        # peak normalization is the legacy output normalized by Audio.normalize
+        np.testing.assert_array_equal(
+            new_peak((path, start)).samples, ref.normalize(peak_level=0.25).samples
+        )
 
 
 def test_immutable_editing():

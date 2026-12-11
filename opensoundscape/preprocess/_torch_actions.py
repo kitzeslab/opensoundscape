@@ -141,6 +141,7 @@ class TorchSpectrogram(torch.nn.Module):
         onesided=True,
     ):
         super().__init__()
+        # store the settings, with torchaudio's defaults for window and hop length
         self.n_fft = n_fft
         self.win_length = win_length if win_length is not None else n_fft
         self.hop_length = hop_length if hop_length is not None else self.win_length // 2
@@ -149,6 +150,7 @@ class TorchSpectrogram(torch.nn.Module):
             if wkwargs is None
             else window_fn(self.win_length, **wkwargs)
         )
+        # the window is a buffer so that it moves with the module (e.g. to a GPU)
         self.register_buffer("window", window)
         self.pad = pad
         self.power = power
@@ -156,6 +158,8 @@ class TorchSpectrogram(torch.nn.Module):
         self.center = center
         self.pad_mode = pad_mode
         self.onesided = onesided
+        # decode `normalized` into two flags: normalize by frame length (done inside torch.stft)
+        # or by the window's L2 norm (done after the STFT in forward)
         if isinstance(normalized, str):
             if normalized not in ("frame_length", "window"):
                 raise ValueError(f"Invalid normalized parameter: {normalized}")
@@ -167,16 +171,25 @@ class TorchSpectrogram(torch.nn.Module):
             raise TypeError("normalized must be a bool or a str")
 
     def forward(self, waveform):
-        """waveform: tensor with shape (..., time); returns tensor with shape (..., freq, time)"""
+        """compute the spectrogram
+
+        Args:
+            waveform: tensor with shape (..., time)
+
+        Returns:
+            tensor with shape (..., freq, time): power/magnitude (real), or complex if power=None
+        """
+        # optionally pad the ends with zeros
         if self.pad > 0:
             waveform = torch.nn.functional.pad(
                 waveform, (self.pad, self.pad), "constant"
             )
 
-        # pack batch
+        # pack batch: torch.stft takes (batch, time)
         shape = waveform.size()
         waveform = waveform.reshape(-1, shape[-1])
 
+        # short-time Fourier transform (complex)
         spec_f = torch.stft(
             input=waveform,
             n_fft=self.n_fft,
@@ -193,8 +206,10 @@ class TorchSpectrogram(torch.nn.Module):
         # unpack batch
         spec_f = spec_f.reshape(shape[:-1] + spec_f.shape[-2:])
 
+        # optional normalization by the window's norm
         if self._window_norm:
             spec_f = spec_f / self.window.pow(2.0).sum().sqrt()
+        # convert to magnitude or power (or return the complex values if power=None)
         if self.power is not None:
             if self.power == 1.0:
                 return spec_f.abs()
@@ -230,6 +245,7 @@ class MelScale(torch.nn.Module):
         mel_scale="htk",
     ):
         super().__init__()
+        # store the settings; they are saved with a preprocessor so it can be re-created
         self.n_mels = n_mels
         self.sample_rate = sample_rate
         self.f_max = f_max if f_max is not None else float(sample_rate // 2)
@@ -241,6 +257,8 @@ class MelScale(torch.nn.Module):
         if f_min > self.f_max:
             raise ValueError(f"Require f_min: {f_min} <= f_max: {self.f_max}")
 
+        # the triangular filter matrix (n_stft x n_mels), kept as a buffer so that it moves
+        # with the module (e.g. to a GPU)
         fb = _dsp.mel_filterbank(
             n_freqs=n_stft,
             f_min=self.f_min,
@@ -253,7 +271,14 @@ class MelScale(torch.nn.Module):
         self.register_buffer("fb", torch.from_numpy(fb).float())
 
     def forward(self, specgram):
-        """specgram: tensor with shape (..., freq, time); returns (..., n_mels, time)"""
+        """convert a linear-frequency spectrogram to mel bands
+
+        Args:
+            specgram: tensor with shape (..., freq, time)
+
+        Returns:
+            tensor with shape (..., n_mels, time)
+        """
         # (..., time, freq) dot (freq, n_mels) -> (..., n_mels, time)
         return torch.matmul(specgram.transpose(-1, -2), self.fb).transpose(-1, -2)
 
@@ -273,18 +298,30 @@ class TorchAmplitudeToDB(torch.nn.Module):
     def __init__(self, stype="power", top_db=None):
         super().__init__()
         self.stype = stype
+        # top_db is a distance below the maximum, so it must be positive
         if top_db is not None and top_db < 0:
             raise ValueError("top_db must be positive value")
         self.top_db = top_db
+        # 10*log10 for power, 20*log10 for amplitude; amin avoids log(0)
         self.multiplier = 10.0 if stype == "power" else 20.0
         self.amin = 1e-10
         self.ref_value = 1.0
         self.db_multiplier = math.log10(max(self.amin, self.ref_value))
 
     def forward(self, x):
+        """convert a power (or amplitude) spectrogram tensor to decibels
+
+        Args:
+            x: tensor with shape (..., freq, time) or (..., channels, freq, time)
+
+        Returns:
+            tensor of the same shape, in dB
+        """
+        # to decibels, relative to a reference of 1.0
         x_db = self.multiplier * torch.log10(torch.clamp(x, min=self.amin))
         x_db = x_db - self.multiplier * self.db_multiplier
 
+        # optionally clip values more than top_db below each sample's maximum
         if self.top_db is not None:
             # expand batch: (..., channels, height, width) -> (n, channels, height, width)
             shape = x_db.size()
@@ -301,8 +338,14 @@ import inspect
 
 
 def serialize_transform(transform):
-    """
-    Convert a torchvision/torchaudio transform object into a JSON-serializable dict.
+    """describe a torch transform as a JSON-serializable dict
+
+    Args:
+        transform: a torchvision/torchaudio-style transform object (e.g. `TorchSpectrogram`)
+
+    Returns:
+        dict with keys module, class and params (the transform's constructor arguments),
+        from which `deserialize_transform` re-creates it
     """
     cls = transform.__class__
     params = {}

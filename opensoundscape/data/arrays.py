@@ -10,6 +10,8 @@ class _ClipArray:
     """base class: a `Clips` object and an array with one entry (first axis) per clip"""
 
     def __init__(self, clips, values):
+        # check that the inputs fit together: Clips object, an array with a clip axis and
+        # features/classes, and one row of values per clip
         if not isinstance(clips, Clips):
             raise TypeError(f"clips must be a Clips object, got {type(clips).__name__}")
         values = np.asarray(values)
@@ -24,9 +26,11 @@ class _ClipArray:
 
     @property
     def shape(self):
+        """shape of the values array: (n_clips, ...)"""
         return self.values.shape
 
     def __len__(self):
+        """number of clips"""
         return len(self.clips)
 
     def to_numpy(self):
@@ -34,10 +38,19 @@ class _ClipArray:
         return self.values
 
     def _columns(self):
+        """names of the columns of `to_pandas()`; defined by subclasses"""
         raise NotImplementedError
 
     def to_pandas(self):
-        """DataFrame indexed by `(file, start_time, end_time)` (only for 2-dimensional values)"""
+        """convert to a DataFrame indexed by `(file, start_time, end_time)`
+
+        Returns:
+            DataFrame with one row per clip and one column per class/feature
+
+        Raises:
+            ValueError if the values have more than 2 dimensions (use `to_numpy()`)
+        """
+        # only (clips x columns) tables can be represented as a DataFrame
         if self.values.ndim != 2:
             raise ValueError(
                 f"only 2-dimensional values can be converted to a DataFrame; this has shape "
@@ -67,10 +80,12 @@ class Scores(_ClipArray):
 
     def __init__(self, clips, values, classes, frame_hop=None):
         super().__init__(clips, values)
+        # values are (clips, classes) or (clips, frames, classes)
         if self.values.ndim not in (2, 3):
             raise ValueError(
                 "Scores values must have shape (n_clips, [n_frames,] n_classes)"
             )
+        # one class name per entry of the last axis
         self.classes = list(classes)
         if len(self.classes) != self.values.shape[-1]:
             raise ValueError(
@@ -79,15 +94,24 @@ class Scores(_ClipArray):
         self.frame_hop = frame_hop
 
     def _columns(self):
+        """the class names (columns of `to_pandas()`)"""
         return self.classes
 
     @classmethod
     def from_pandas(cls, df):
-        """create from a DataFrame with a `(file, start_time, end_time)` index (one column per class)"""
+        """create Scores from a DataFrame
+
+        Args:
+            df: DataFrame with a `(file, start_time, end_time)` index and one column per class
+
+        Returns:
+            Scores
+        """
+        # the index defines the clips, the columns the classes
         return cls(Clips.from_index(df), df.to_numpy(), list(df.columns))
 
     def __getitem__(self, key):
-        """a slice, integer array or boolean mask of clips gives a new Scores"""
+        """select clips: a slice, integer array or boolean mask gives a new Scores"""
         return Scores(self.clips[key], self.values[key], self.classes, self.frame_hop)
 
     def __repr__(self):
@@ -110,11 +134,13 @@ class Features(_ClipArray):
 
     def __init__(self, clips, values, columns=None, axis_names=None):
         super().__init__(clips, values)
+        # optional names for the features of a 2-d table
         if columns is not None:
             columns = list(columns)
             if self.values.ndim != 2 or len(columns) != self.values.shape[1]:
                 raise ValueError("columns must have one name per feature of 2-d values")
         self.columns = columns
+        # optional names for each axis after the clip axis
         if axis_names is not None and len(axis_names) != self.values.ndim - 1:
             raise ValueError(
                 "axis_names must have one name per axis after the clip axis"
@@ -122,17 +148,27 @@ class Features(_ClipArray):
         self.axis_names = None if axis_names is None else tuple(axis_names)
 
     def _columns(self):
+        """the feature names (columns of `to_pandas()`), or None"""
         return self.columns
 
     @classmethod
     def from_pandas(cls, df):
-        """create from a DataFrame with a `(file, start_time, end_time)` index"""
+        """create Features from a DataFrame
+
+        Args:
+            df: DataFrame with a `(file, start_time, end_time)` index and one column per feature
+
+        Returns:
+            Features (column names are kept unless the columns are just 0..n-1)
+        """
+        # keep column names only if they are meaningful (not the default integer range)
         columns = (
             list(df.columns) if not isinstance(df.columns, pd.RangeIndex) else None
         )
         return cls(Clips.from_index(df), df.to_numpy(), columns=columns)
 
     def __getitem__(self, key):
+        """select clips: a slice, integer array or boolean mask gives a new Features"""
         return Features(
             self.clips[key], self.values[key], self.columns, self.axis_names
         )

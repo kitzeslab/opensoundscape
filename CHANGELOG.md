@@ -69,7 +69,7 @@ complete notes and lists of merged pull requests.
 
 - Provisional `opensoundscape.preprocess.pipeline`: `Preprocessor` (an immutable list of `Action`s, torch-free, JSON/YAML round trip), `audio_preprocessor`, `Overlay` (background overlay action), and `from_legacy_dict` to convert saved preprocessors. `opensoundscape.ml.batch_augment` has `mixup`, which combines multi-hot labels with logical OR. The light inference model uses the new `Preprocessor`. See `docs/v1_architecture.md` section 5b.
 
-- `AudioPreprocessor` takes `resample_type` and `peak_level`, and has `waveform(path, start_time, duration)` and `process_audio(audio)` returning float32 arrays; `opensoundscape.preprocess` (actions, `AudioPreprocessor`, `SpectrogramPreprocessor`) can be imported without torch. The torch-dependent actions live in a private module and remain available as `opensoundscape.preprocess.actions.X`.
+- `opensoundscape.preprocess` (actions, `AudioPreprocessor`, `SpectrogramPreprocessor`) can be imported without torch. The torch-dependent actions live in a private module and remain available as `opensoundscape.preprocess.actions.X`.
 
 - `opensoundscape.integrations.raven` and `.crowsetta`: Raven selection-table and crowsetta I/O as functions on DataFrames (advanced API). `BoxedAnnotations.from_raven_files`, `to_raven_files`, `from_crowsetta`, `to_crowsetta` call them and behave as before.
 

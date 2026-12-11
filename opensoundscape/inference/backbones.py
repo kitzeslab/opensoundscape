@@ -33,6 +33,14 @@ class Backbone:
     type_name = None  # key used in saved bundles
 
     def forward(self, waveforms):
+        """run the model on one batch (implemented by subclasses)
+
+        Args:
+            waveforms: float32 array with shape (n_clips, n_samples)
+
+        Returns:
+            dict of output name -> array with n_clips as the first dimension
+        """
         raise NotImplementedError
 
     def __call__(self, waveforms, outputs=None):
@@ -47,10 +55,12 @@ class Backbone:
         """
         waveforms = np.asarray(waveforms, dtype=np.float32)
         n = len(waveforms)
+        # run the model in batches of at most max_batch_size clips
         step = self.max_batch_size or max(n, 1)
         chunks = [self.forward(waveforms[i : i + step]) for i in range(0, n, step)]
         if len(chunks) == 0:  # no clips
             return {}
+        # select the requested outputs (default: all), raising an error for unknown names
         keys = chunks[0].keys() if outputs is None else outputs
         missing = [k for k in keys if k not in chunks[0]]
         if missing:
@@ -58,11 +68,17 @@ class Backbone:
                 f"Requested outputs {missing} not found in backbone outputs "
                 f"{list(chunks[0].keys())}"
             )
+        # join the batches back together, one array per output
         return {k: np.concatenate([np.asarray(c[k]) for c in chunks]) for k in keys}
 
     # --- saving inside a model bundle -------------------------------------------------
     def to_bundle(self):
-        """return (config dict, model file bytes or None) to be stored in a saved model"""
+        """describe this backbone for storing in a saved model (implemented by subclasses)
+
+        Returns:
+            tuple `(config, model_bytes)`: a JSON-friendly dict of the settings needed to
+            re-create the backbone, and the bytes of the model file (or None)
+        """
         raise NotImplementedError(
             f"{type(self).__name__} cannot be saved in a model bundle. Pass "
             "`backbone=` when loading the model instead."
@@ -70,6 +86,7 @@ class Backbone:
 
     @classmethod
     def from_bundle(cls, config, model_bytes):
+        """re-create a backbone from the values returned by `to_bundle()`"""
         raise NotImplementedError
 
 
@@ -90,13 +107,16 @@ class CallableBackbone(Backbone):
         self.max_batch_size = max_batch_size
 
     def forward(self, waveforms):
+        """call the wrapped function and return its outputs as a dict of arrays"""
         out = self.fn(waveforms)
+        # a function that returns a single array gets that array named by output_names
         if not isinstance(out, dict):
             if len(self.output_names) != 1:
                 raise ValueError(
                     "fn returned an array, so `output_names` must contain exactly one name"
                 )
             out = {self.output_names[0]: out}
+        # learn the output names from the first result if they were not given
         if not self.output_names:
             self.output_names = list(out.keys())
         return out
@@ -128,6 +148,7 @@ class ONNXBackbone(Backbone):
         add_channel_dim=True,
         max_batch_size=None,
     ):
+        # onnxruntime is optional: give an installation hint if it is missing
         try:
             import onnxruntime as ort
         except ImportError as exc:
@@ -138,6 +159,7 @@ class ONNXBackbone(Backbone):
 
         self.providers = tuple(providers)
         self._model_bytes = None
+        # create the inference session from a ready session, the bytes of a model, or a file path
         if isinstance(model, ort.InferenceSession):
             self.session = model
         elif isinstance(model, (bytes, bytearray)):
@@ -152,6 +174,7 @@ class ONNXBackbone(Backbone):
             )
         self.add_channel_dim = add_channel_dim
         self.max_batch_size = max_batch_size
+        # read the names of the model's input (the waveforms) and outputs from the model
         self.input_name = self.session.get_inputs()[0].name
         self.output_names = [o.name for o in self.session.get_outputs()]
 
@@ -165,11 +188,15 @@ class ONNXBackbone(Backbone):
         return dict(self.session.get_modelmeta().custom_metadata_map)
 
     def forward(self, waveforms):
+        """run the ONNX model on a batch of waveforms; returns {output name: array}"""
+        # add a channel axis if the model expects (batch, channel, samples)
         x = waveforms[:, np.newaxis, :] if self.add_channel_dim else waveforms
         outs = self.session.run(None, {self.input_name: x})
         return dict(zip(self.output_names, outs))
 
     def to_bundle(self):
+        """settings and model file bytes for storing this backbone in a saved model"""
+        # read the model file if we do not already have its bytes
         if self._model_bytes is None:
             path = getattr(self, "_model_path", None)
             if path is None:
@@ -188,6 +215,7 @@ class ONNXBackbone(Backbone):
 
     @classmethod
     def from_bundle(cls, config, model_bytes):
+        """re-create from the values returned by `to_bundle()`"""
         return cls(model_bytes, **config)
 
 
@@ -217,6 +245,7 @@ class LiteRTBackbone(Backbone):
         input_name=None,
         max_batch_size=1,
     ):
+        # ai-edge-litert is optional: give an installation hint if it is missing
         try:
             from ai_edge_litert.interpreter import Interpreter
         except ImportError as exc:
@@ -228,6 +257,7 @@ class LiteRTBackbone(Backbone):
         self.num_threads = num_threads
         self.signature = signature
         self._model_bytes = None
+        # create the interpreter from the bytes of a model or from a file path
         if isinstance(model, (bytes, bytearray)):
             self._model_bytes = bytes(model)
             self.interpreter = Interpreter(
@@ -238,8 +268,10 @@ class LiteRTBackbone(Backbone):
             self.interpreter = Interpreter(
                 model_path=self._model_path, num_threads=num_threads
             )
+        # prepare the interpreter and get a runner for the requested signature
         self.interpreter.allocate_tensors()
         self._runner = self.interpreter.get_signature_runner(signature)
+        # read the signature's input and output names, and the input data type, from the model
         sigs = self.interpreter.get_signature_list()[signature]
         self.input_name = input_name or sigs["inputs"][0]
         self.output_names = list(sigs["outputs"])
@@ -247,10 +279,13 @@ class LiteRTBackbone(Backbone):
         self.max_batch_size = max_batch_size
 
     def forward(self, waveforms):
+        """run the model on a batch of waveforms; returns {output name: array}"""
         outs = self._runner(**{self.input_name: waveforms.astype(self.input_dtype)})
         return {k: np.asarray(v) for k, v in outs.items()}
 
     def to_bundle(self):
+        """settings and model file bytes for storing this backbone in a saved model"""
+        # read the model file if we do not already have its bytes
         if self._model_bytes is None:
             with open(self._model_path, "rb") as f:
                 self._model_bytes = f.read()
@@ -264,6 +299,7 @@ class LiteRTBackbone(Backbone):
 
     @classmethod
     def from_bundle(cls, config, model_bytes):
+        """re-create from the values returned by `to_bundle()`"""
         return cls(model_bytes, **config)
 
 
@@ -286,9 +322,17 @@ def register_backbone_type(cls):
         type_name = "my_package.my_backbone"
         ...
     ```
+
+    Args:
+        cls: the Backbone subclass
+
+    Returns:
+        the same class (so that this can be used as a decorator)
     """
+    # the type name is how a saved model says which class to re-create
     if not cls.type_name:
         raise ValueError("a registered Backbone class must define `type_name`")
+    # warn if this replaces a different class registered under the same name
     existing = BACKBONE_TYPES.get(cls.type_name)
     if existing is not None and existing is not cls:
         warnings.warn(f"replacing the registered backbone type {cls.type_name!r}")

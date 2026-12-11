@@ -38,10 +38,14 @@ def read_selection_tables(
     See `BoxedAnnotations.from_raven_files` for the arguments (same meaning).
 
     Returns:
-        pandas.DataFrame with one row per annotation
+        pandas.DataFrame with one row per annotation, with the standard annotation columns
+        (audio_file, annotation_file, annotation, start_time, end_time, low_f, high_f) and,
+        depending on `keep_extra_columns`, the other columns of the Raven files
+
+    Raises:
+        KeyError/IndexError if the annotation column or a required Raven column is not found
     """
-    # check input type of raven_files and audio_files
-    # if a single path is passed, convert to list
+    # check the types of raven_files and audio_files, and convert a single path to a list
     if isinstance(raven_files, (str, Path)):
         raven_files = [raven_files]
     else:
@@ -58,6 +62,7 @@ def read_selection_tables(
                 audio_files[0], (str, Path)
             ), f"audio_files must be an iterable of string or pathlib.Path, or a single string or pathlib.Path. Got type: {type(audio_files)}"
 
+    # each Raven file needs the audio file that it annotates
     if audio_files is not None:
         assert len(audio_files) == len(raven_files), """
         `audio_files` and `raven_files` lists must have one-to-one correspondence,
@@ -68,6 +73,7 @@ def read_selection_tables(
         annotation_column, (str, int, type(None), list, tuple)
     ), "Annotation column index has to be a string, integer, list, tuple, or None."
 
+    # one DataFrame per Raven file, combined at the end
     all_file_dfs = []
 
     # mapping of Raven file columns to standard opensoundscape names
@@ -82,13 +88,17 @@ def read_selection_tables(
     # update defaults with any user-specified mappings
     column_mapping_dict.update(user_mapping or {})
 
+    # read each selection table and convert it to the standard annotation columns
     for i, raven_file in enumerate(raven_files):
         df = pd.read_csv(raven_file, delimiter="\t")
+        # skip files without annotations (optionally warning about them)
         if df.empty and warn_no_annotations:
             warnings.warn(f"{raven_file} has zero rows.")
             continue
 
-        # handle varioius options for specifying the annotation column
+        # find the column that holds the annotations (label of each box) and name it
+        # "annotation"; the column is given by name, by position, as a list of candidate
+        # names, or None (no annotation column)
         if isinstance(annotation_column, str):
             # annotation_column is a string that is present in the annotation file's header
             try:
@@ -212,16 +222,19 @@ def write_selection_tables(df, save_dir, audio_files):
         df: annotation DataFrame (with an `audio_file` column)
         save_dir: existing directory
         audio_files: files to write a table for (files without annotations get an empty table)
+
+    Raises:
+        ValueError if `audio_files` is None; Exception if two audio files have the same name
+        (their tables would overwrite each other)
     """
     assert Path(save_dir).exists(), f"Output directory {save_dir} does not exist"
 
+    # one table is written per audio file, so the list of files is required
     if audio_files is None:
-        if None is None:
-            raise ValueError(
-                "`audio_files` must be specified since `audio_files` is `None`."
-                "This function creates one annotation file per item in `audio_files`."
-            )
-        audio_files = None
+        raise ValueError(
+            "`audio_files` must be specified: this function creates one annotation "
+            "file per item in `audio_files`."
+        )
 
     df = df.copy()  # avoid modifying df of original object
 

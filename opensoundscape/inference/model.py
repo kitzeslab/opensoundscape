@@ -31,6 +31,7 @@ _INDEX_NAMES = ["file", "start_time", "end_time"]
 
 
 def _waveform(audio):
+    """the samples of an Audio object as a float32 array, the input format of backbones"""
     return np.asarray(audio.samples, dtype=np.float32)
 
 
@@ -90,15 +91,18 @@ class FrozenBackboneClassifier:
         head=None,
         preprocessor=None,
     ):
+        # store the components and the settings the backbone expects of its input audio
         self.backbone = backbone
         self.sample_rate = sample_rate
         self.sample_duration = sample_duration
         self._backbone_classes = None if classes is None else list(classes)
         self.class_outputs_key = class_outputs_key
         self.embedding_outputs_key = embedding_outputs_key
+        # default audio loading: load, resample, and trim/extend clips to sample_duration
         self.preprocessor = preprocessor or audio_preprocessor(
             sample_duration, sample_rate
         )
+        # optionally attach a classification head
         self._head = None
         self.use_head = False
         if head is not None:
@@ -131,10 +135,12 @@ class FrozenBackboneClassifier:
             classes: names of the head's outputs (default: head.classes)
             use: if True, predict() uses the head from now on
         """
+        # convert a trained torch head to a numpy MLPHead; or just update the class names
         if not isinstance(head, MLPHead) and hasattr(head, "modules"):
             head = MLPHead.from_torch(head, classes=classes)
         elif classes is not None:
             head.classes = list(classes)
+        # predictions are labeled by class, so the class names must be known
         if head.classes is None:
             raise ValueError(
                 "the head's classes are unknown; pass `classes=` or set head.classes"
@@ -163,6 +169,9 @@ class FrozenBackboneClassifier:
         Args:
             files: list of audio file paths
             **kwargs: see `opensoundscape.utils.make_clip_df` (e.g. overlap_fraction)
+
+        Returns:
+            DataFrame with a (file, start_time, end_time) index, one row per clip
         """
         return make_clip_df(files, clip_duration=self.sample_duration, **kwargs)
 
@@ -172,18 +181,27 @@ class FrozenBackboneClassifier:
         Files without start and end times are split into consecutive clips of
         `sample_duration` (see `opensoundscape.utils.make_clip_df`, whose arguments
         `overlap_fraction`, `clip_overlap`, `clip_step` and `final_clip` are in clip_kwargs).
+
+        Returns:
+            tuple `(clips, index)`: a list with one `(file, start, end)` tuple or Audio object per
+            clip, and the index (pandas) that labels the rows of the outputs
         """
+        # a single path or Audio object is treated as a list of one
         if isinstance(samples, Audio):
             samples = [samples]
         if isinstance(samples, (str, bytes)) or hasattr(samples, "__fspath__"):
             samples = [samples]
+        # get the index describing the clips: from a DataFrame/Index, or from a list of items
         if isinstance(samples, (pd.DataFrame, pd.Index)):
             index = samples.index if isinstance(samples, pd.DataFrame) else samples
         else:
             samples = list(samples)
+            # Audio objects are processed as they are, labeled by position
             if len(samples) > 0 and isinstance(samples[0], Audio):
                 return samples, pd.RangeIndex(len(samples))
             index = pd.Index([str(s) for s in samples])
+        # clips are given explicitly as (file, start_time, end_time); otherwise (only file
+        # paths) split each file into consecutive clips
         if isinstance(index, pd.MultiIndex) and index.nlevels == 3:
             index = index.set_names(_INDEX_NAMES)
         else:  # only file paths: split the files into clips
@@ -198,6 +216,15 @@ class FrozenBackboneClassifier:
         return clips, index
 
     def _load_clip(self, clip):
+        """load and preprocess one clip
+
+        Args:
+            clip: an Audio object or a `(file, start, end)` tuple
+
+        Returns:
+            float32 waveform array of length sample_rate * sample_duration
+        """
+        # Audio objects skip file loading but are still resampled/trimmed
         if isinstance(clip, Audio):
             return _waveform(self.preprocessor(clip))
         file, start, end = clip
@@ -245,6 +272,7 @@ class FrozenBackboneClassifier:
         """
         if on_error not in ("raise", "nan"):
             raise ValueError("on_error must be 'raise' or 'nan'")
+        # turn the input into a list of clips and the index that labels the outputs
         clips, index = self._clip_index(
             samples,
             raise_on_error=(on_error == "raise"),
@@ -254,6 +282,8 @@ class FrozenBackboneClassifier:
             final_clip=final_clip,
         )
 
+        # decide which outputs to compute; "head" is computed here from the embeddings
+        # rather than by the backbone, so the backbone is asked for the embeddings in that case
         if outputs is None:
             outputs = list(self.backbone.output_names)
             if self._head is not None:
@@ -271,6 +301,7 @@ class FrozenBackboneClassifier:
 
         batches = []  # list of (positions of loaded clips, dict of arrays)
         errors = []
+        # start position of each batch of clips
         starts = range(0, len(clips), batch_size)
         if progress_bar:
             from tqdm.auto import tqdm
@@ -278,6 +309,7 @@ class FrozenBackboneClassifier:
             starts = tqdm(starts, desc="batches")
 
         def load_batch(start):
+            """load the clips of one batch; clips that fail are recorded (or raise)"""
             waveforms, positions = [], []
             for i in range(start, min(start + batch_size, len(clips))):
                 try:
@@ -290,7 +322,9 @@ class FrozenBackboneClassifier:
             return positions, waveforms
 
         def run_loaded(loaded):
+            """run the backbone (and head) on one loaded batch and store the outputs"""
             positions, waveforms = loaded
+            # every clip of the batch failed to load
             if len(positions) == 0:
                 return
             result = self.backbone(np.stack(waveforms), outputs=backbone_outputs)
@@ -298,6 +332,7 @@ class FrozenBackboneClassifier:
                 result["head"] = self._head(result[self.embedding_outputs_key])
             batches.append((positions, {k: result[k] for k in outputs}))
 
+        # process the batches in order; with workers, audio loading runs ahead in threads
         if num_workers and num_workers > 0:
             with ThreadPoolExecutor(max_workers=num_workers) as pool:
                 futures = [pool.submit(load_batch, s) for s in starts]
@@ -309,6 +344,7 @@ class FrozenBackboneClassifier:
             for s in starts:
                 run_loaded(load_batch(s))
 
+        # report clips that could not be loaded (on_error="nan")
         if errors:
             warnings.warn(
                 f"{len(errors)} clip(s) could not be loaded and have NaN outputs; "
@@ -320,15 +356,19 @@ class FrozenBackboneClassifier:
         results = {}
         for name in outputs:
             parts = [(pos, out[name]) for pos, out in batches]
+            # no clip could be processed: empty output
             if not parts:
                 results[name] = np.zeros((n, 0), dtype=np.float32)
                 continue
+            # allocate an array of NaN, then fill in the rows of the clips that were processed
             trailing = parts[0][1].shape[1:]
             full = np.full((n,) + trailing, np.nan, dtype=np.float32)
             for pos, arr in parts:
                 full[pos] = arr
             results[name] = full
 
+        # convert 2-d outputs to DataFrames labeled by clip, with class names as columns
+        # where the names are known (head classes or the backbone's classes)
         if return_dfs:
             for name, arr in results.items():
                 if arr.ndim != 2:
@@ -345,6 +385,15 @@ class FrozenBackboneClassifier:
 
     @staticmethod
     def _activate(scores, activation):
+        """apply "sigmoid" or "softmax" (or None: no change) to logits
+
+        Args:
+            scores: DataFrame or 2-d array of logits
+            activation: None, "sigmoid" or "softmax"
+
+        Returns:
+            scores of the same type and shape
+        """
         if activation is None:
             return scores
         values = scores.values if isinstance(scores, pd.DataFrame) else scores
@@ -373,6 +422,7 @@ class FrozenBackboneClassifier:
         Returns:
             DataFrame with index (file, start_time, end_time) and one column per class
         """
+        # choose the output holding the class scores: the head's, or the backbone's own
         if self.use_head:
             key = "head"
         else:
@@ -382,6 +432,7 @@ class FrozenBackboneClassifier:
                     "this model has no head and no class_outputs_key, so it cannot "
                     "predict classes. Train a head with fit_head() or use embed()/run()."
                 )
+        # compute only that output, then apply the activation
         scores = self.run(samples, outputs=[key], return_dfs=True, **run_kwargs)[key]
         return self._activate(scores, activation)
 
@@ -391,6 +442,7 @@ class FrozenBackboneClassifier:
         Returns:
             DataFrame with index (file, start_time, end_time) and one column per feature
         """
+        # the backbone output that holds embeddings must be known
         key = self.embedding_outputs_key
         if key is None:
             raise ValueError("embedding_outputs_key is not set; use run(outputs=[...])")
@@ -432,6 +484,7 @@ class FrozenBackboneClassifier:
         Returns:
             self
         """
+        # training needs torch (the only part of this class that does): give an install hint
         try:
             import torch
 
@@ -444,6 +497,7 @@ class FrozenBackboneClassifier:
         if self.embedding_outputs_key is None:
             raise ValueError("embedding_outputs_key must be set to fit a head")
         classes = list(train_df.columns) if classes is None else list(classes)
+        # embed the training (and validation) clips once with the frozen backbone
         embed_kwargs = dict(
             batch_size=embedding_batch_size,
             num_workers=embedding_num_workers,
@@ -453,6 +507,7 @@ class FrozenBackboneClassifier:
         val_x = (
             None if validation_df is None else self.embed(validation_df, **embed_kwargs)
         )
+        # train a torch MLP on the embeddings
         clf = MLPClassifier(
             input_size=train_x.shape[1],
             output_size=len(classes),
@@ -471,6 +526,7 @@ class FrozenBackboneClassifier:
             device=torch.device("cpu") if device is None else device,
             **fit_kwargs,
         )
+        # convert the trained head to numpy and use it for predict()
         clf.to("cpu")
         self.set_head(MLPHead.from_torch(clf, classes=classes))
         return self
@@ -487,6 +543,7 @@ class FrozenBackboneClassifier:
             path: file path to write, e.g. "my_model.opso"
             include_backbone: if False, only the head and settings are saved
         """
+        # the settings needed to rebuild the model (the preprocessor is stored as a dict)
         config = dict(
             format=BUNDLE_FORMAT,
             format_version=BUNDLE_VERSION,
@@ -501,6 +558,7 @@ class FrozenBackboneClassifier:
             head_classes=None if self._head is None else _jsonable(self._head.classes),
             backbone=None,
         )
+        # ask the backbone for its settings and model file, unless the user opted out
         backbone_bytes = None
         if include_backbone:
             backbone_config, backbone_bytes = self.backbone.to_bundle()
@@ -509,6 +567,7 @@ class FrozenBackboneClassifier:
                 config=backbone_config,
                 file="backbone.bin",
             )
+        # write config, backbone file and head weights into one zip file
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(
                 "config.json", json.dumps(config, indent=2, cls=NumpyTypeEncoder)
@@ -528,7 +587,11 @@ class FrozenBackboneClassifier:
             path: file saved by `save()`
             backbone: a Backbone to use instead of the one stored in the file (required if
                 the model was saved with include_backbone=False)
+
+        Returns:
+            the loaded model (of the class this method is called on)
         """
+        # raise an error unless the file is a zip archive written by save()
         try:
             archive = zipfile.ZipFile(path)
         except zipfile.BadZipFile as exc:
@@ -537,6 +600,7 @@ class FrozenBackboneClassifier:
             if "config.json" not in z.namelist():
                 raise ValueError(f"{path} is not a saved FrozenBackboneClassifier")
             config = json.loads(z.read("config.json"), cls=NumpyTypeDecoder)
+            # refuse files of another format, or from a newer version of this package
             if config.get("format") != BUNDLE_FORMAT:
                 raise ValueError(f"{path} is not a saved FrozenBackboneClassifier")
             if config["format_version"] > BUNDLE_VERSION:
@@ -544,12 +608,14 @@ class FrozenBackboneClassifier:
                     f"model file version {config['format_version']} is newer than this "
                     f"version of OpenSoundscape supports ({BUNDLE_VERSION})"
                 )
+            # warn (only) if the file was written by a different version of opensoundscape
             if config["opensoundscape_version"] != opensoundscape.__version__:
                 warnings.warn(
                     f"Model was saved with OpenSoundscape version "
                     f"{config['opensoundscape_version']}, but you are using "
                     f"{opensoundscape.__version__}."
                 )
+            # re-create the backbone from the stored file unless one was provided
             if backbone is None:
                 spec = config["backbone"]
                 if spec is None:
@@ -559,13 +625,16 @@ class FrozenBackboneClassifier:
                 backbone = BACKBONE_TYPES[spec["type"]].from_bundle(
                     spec["config"], z.read(spec["file"])
                 )
+            # re-create the head, if one was saved
             head = None
             if "head.npz" in z.namelist():
                 with np.load(io.BytesIO(z.read("head.npz")), allow_pickle=False) as f:
                     arrays = {k: f[k] for k in f.files}
                 head = MLPHead.from_arrays(arrays, classes=config["head_classes"])
 
-        model = cls.__new__(cls)  # bypass subclasses' differing __init__ signatures
+        # build the model from the stored settings (bypassing subclasses' __init__, which take
+        # different arguments)
+        model = cls.__new__(cls)
         FrozenBackboneClassifier.__init__(
             model,
             backbone=backbone,
@@ -582,15 +651,36 @@ class FrozenBackboneClassifier:
 
 
 def _jsonable(classes):
+    """class names as a list of plain python values that can be written to json
+
+    Args:
+        classes: list of class names (possibly numpy values), or None
+
+    Returns:
+        list, or None if classes is None
+    """
     if classes is None:
         return None
     return [c.item() if hasattr(c, "item") else c for c in classes]
 
 
 def _read_onnx_metadata(meta, **given):
-    """fill in model settings that were not given from ONNX custom metadata"""
+    """fill in model settings that were not given from ONNX custom metadata
+
+    Args:
+        meta: dict of strings stored in the ONNX file
+        **given: settings the user provided explicitly (these take precedence); any of
+            sample_rate, sample_duration, classes, class_outputs_key, embedding_outputs_key
+
+    Returns:
+        dict with those five settings
+
+    Raises:
+        ValueError if sample_rate, sample_duration or classes are neither given nor in meta
+    """
     values = dict(given)
     missing = []
+    # required settings are stored as strings: parse them into numbers / a list
     parsers = dict(sample_rate=int, sample_duration=float, classes=json.loads)
     for key, parse in parsers.items():
         if values.get(key) is None:
@@ -598,9 +688,11 @@ def _read_onnx_metadata(meta, **given):
                 values[key] = parse(meta[key])
             except Exception:
                 missing.append(key)
+    # the output names are optional
     for key in ("class_outputs_key", "embedding_outputs_key"):
         if values.get(key) is None:
             values[key] = meta.get(key)
+    # tell the user which required settings they need to provide
     if missing:
         raise ValueError(
             f"ONNX model metadata is missing required model information: {missing}. "
@@ -650,6 +742,7 @@ class ONNXModel(FrozenBackboneClassifier):
             providers=execution_providers,
             add_channel_dim=add_channel_dim,
         )
+        # settings not given as arguments are read from the model file's metadata
         s = _read_onnx_metadata(
             backbone.metadata,
             sample_rate=sample_rate,
@@ -692,6 +785,7 @@ class ONNXModel(FrozenBackboneClassifier):
         onnx_model.predict(audio_file_list)
         ```
         """
+        # export the PyTorch model to an in-memory ONNX program and use it as the backbone
         program = model.save_onnx(path=None, **save_onnx_kwargs)
         program.optimize()
         return cls(
@@ -737,6 +831,7 @@ class LiteRTModel(FrozenBackboneClassifier):
         max_batch_size=1,
         **kwargs,
     ):
+        # the TFLite interpreter that runs the model
         backbone = LiteRTBackbone(
             model_path,
             num_threads=num_threads,

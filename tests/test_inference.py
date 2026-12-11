@@ -16,8 +16,7 @@ from opensoundscape import Audio, ONNXModel
 import toy_onnx
 from toy_onnx import CLASSES, DUR, N, SR, reference_outputs
 from opensoundscape.audio import Audio
-from opensoundscape.preprocess.actions import Action
-from opensoundscape.preprocess.preprocessors import AudioPreprocessor
+from opensoundscape.preprocess.pipeline import Action, Preprocessor, audio_preprocessor
 from opensoundscape.preprocess.utils import PreprocessingError
 from opensoundscape.inference import (
     FrozenBackboneClassifier,
@@ -49,8 +48,13 @@ def model(onnx_bytes):
     return ONNXModel(onnx_bytes)
 
 
+def waveform(pre, path=WAV, start=0):
+    """float32 waveform that a preprocessor produces for a clip"""
+    return np.asarray(pre((path, start)).samples, dtype=np.float32)
+
+
 def expected_waveform(path=WAV):
-    return AudioPreprocessor(DUR, SR).waveform(path)
+    return waveform(audio_preprocessor(DUR, SR), path)
 
 
 # --------------------------------------------------------------------- ONNX basics
@@ -162,27 +166,25 @@ def test_errors_raise_or_nan(model):
 
 def test_frontend_extends_short_clips_and_resamples(model):
     # veryshort.wav is 44.1 kHz and shorter than some requested durations
-    f = AudioPreprocessor(3.0, SR)
-    wave = f.waveform(WAV)
+    wave = waveform(audio_preprocessor(3.0, SR))
     assert wave.shape == (3 * SR,) and wave.dtype == np.float32
     assert np.all(wave[-100:] == 0)  # silence added at the end
     with pytest.raises(PreprocessingError):
-        AudioPreprocessor(3.0, SR, extend_short_clips=False).waveform(WAV)
-    normed = AudioPreprocessor(DUR, SR, peak_level=0.25).waveform(WAV)
+        audio_preprocessor(3.0, SR, extend_short_clips=False)(WAV)
+    normed = waveform(audio_preprocessor(DUR, SR, peak_level=0.25))
     assert np.isclose(np.abs(normed).max(), 0.25, atol=1e-4)
-    pre = AudioPreprocessor(DUR, SR)
-    pre.insert_action("gain", Action(Audio.apply_gain, dB=-6), after_key="trim_audio")
-    stepped = pre.waveform(WAV)
+    pre = audio_preprocessor(DUR, SR).insert_after(
+        "trim_to_duration", Action(Audio.apply_gain, name="gain", dB=-6)
+    )
+    stepped = waveform(pre)
     np.testing.assert_allclose(stepped, expected_waveform() * 10 ** (-6 / 20), rtol=1e-4, atol=1e-6)  # fmt: skip
 
 
 def test_preprocessor_roundtrips_and_matches_spectrogram_classifier_loading():
     """the audio preprocessor serializes with the model and loads audio like the CNN pipeline"""
-    from opensoundscape.preprocess.preprocessors import preprocessor_from_dict
-
-    pre = AudioPreprocessor(DUR, SR, resample_type="soxr_vhq", peak_level=0.25)
-    pre2 = preprocessor_from_dict(pre.to_dict())
-    np.testing.assert_array_equal(pre.waveform(WAV), pre2.waveform(WAV))
+    pre = audio_preprocessor(DUR, SR, resample_type="soxr_vhq", peak_level=0.25)
+    pre2 = Preprocessor.from_dict(pre.to_dict())
+    np.testing.assert_array_equal(waveform(pre), waveform(pre2))
 
 
 # --------------------------------------------------------------------- heads

@@ -15,13 +15,13 @@ scores = model.predict(["recording.wav"])
 ```
 
 Components:
- - `FrozenBackboneClassifier`: backbone + audio front end + optional head; predict, embed, run,
+ - `FrozenBackboneClassifier`: backbone + audio preprocessor + optional head; predict, embed, run,
    fit_head, save, load
  - `ONNXModel`, `LiteRTModel`: convenience classes for ONNX and TFLite files
  - `ONNXBackbone`, `LiteRTBackbone`, `CallableBackbone`, `Backbone`: the frozen model
    (`register_backbone_type` registers custom backbones so models can be saved and loaded)
  - `MLPHead`: numpy classification head (convertible to and from `MLPClassifier`)
- - audio loading uses `opensoundscape.preprocess.preprocessors.AudioPreprocessor` (needs no torch)
+ - audio loading uses a `Preprocessor` from `opensoundscape.preprocess.pipeline` (needs no torch)
 """
 
 from opensoundscape.inference.backbones import (

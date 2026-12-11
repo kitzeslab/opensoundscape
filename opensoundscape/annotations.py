@@ -370,6 +370,9 @@ class BoxedAnnotations:
         """convert to an `opensoundscape.data.Events` table (array-based, see that class)
 
         All columns of `self.df` are kept. Convert back with `BoxedAnnotations.from_events()`.
+
+        Returns:
+            `Events` with one event per row of `self.df`
         """
         from opensoundscape.data import Events
 
@@ -383,8 +386,12 @@ class BoxedAnnotations:
             events: `Events` object
             annotation_files, audio_files: optional lists of files, see `__init__`
                 (audio_files defaults to the audio files of the events)
+
+        Returns:
+            BoxedAnnotations with one annotation per event
         """
         df = events.to_pandas()
+        # by default, the annotated audio files are the files that appear in the events
         if audio_files is None:
             audio_files = list(events.files)
         return cls(df, annotation_files=annotation_files, audio_files=audio_files)
@@ -671,6 +678,7 @@ class BoxedAnnotations:
             # subset annotations to user-specified classes,
             # removing rows with annotations for other classes
             df = df[df["annotation"].isin(classes)]
+        # raise an error if a class is listed twice, since its output column would be ambiguous
         class_list = list(classes)
         class_index = pd.Index(class_list)
         if not class_index.is_unique:
@@ -695,6 +703,7 @@ class BoxedAnnotations:
         # find all (annotation, clip) pairs with enough overlap, at once
         # (vectorized over the annotations of each file; cost grows with the number of
         # annotations x clips *within a file*, not with all annotations x all clips)
+        # class position of each annotation, then all matching (annotation, clip) pairs
         ann_class = class_index.get_indexer(df["annotation"].to_numpy())
         ann_pos, clip_pos = _match_annotations_to_clips(
             clip_df.index,
@@ -712,6 +721,7 @@ class BoxedAnnotations:
         # how we store labels depends on `multihot` argument, either
         # multi-hot 2d array of 0/1 or lists of integer class indices
         if return_type == "multihot":
+            # one boolean column per class: True where an annotation of that class matched the clip
             hits = np.zeros((len(clip_df), len(class_list)), dtype=bool)
             hits[clip_pos, pair_class] = True
             if len(class_list) > 0:
@@ -719,8 +729,10 @@ class BoxedAnnotations:
             return output_df
         else:  # create 'labels' column with lists of class indices or names
             # for each clip, labels are ordered by class position, then by annotation order
+            # sort the matched pairs by clip, then class, then annotation order
             order = np.lexsort((ann_pos, pair_class, clip_pos))
             pair_clip, pair_cls = clip_pos[order], pair_class[order]
+            # unless duplicates are wanted, keep only the first of identical (clip, class) pairs
             if not keep_duplicates and len(order) > 0:
                 # keep each class once per clip
                 first = np.ones(len(order), dtype=bool)
@@ -728,6 +740,7 @@ class BoxedAnnotations:
                     pair_cls[1:] != pair_cls[:-1]
                 )
                 pair_clip, pair_cls = pair_clip[first], pair_cls[first]
+            # collect each clip's labels as a list of class names or integer class indices
             names = class_list if return_type == "classes" else range(len(class_list))
             labels = [[] for _ in range(len(output_df))]
             for clip_idx, class_idx in zip(pair_clip.tolist(), pair_cls.tolist()):
@@ -1200,8 +1213,10 @@ def _match_annotations_to_clips(
         (ann_pos, clip_pos): integer arrays with the position of the annotation (in the arrays
         passed in) and of the clip (in clip_index) for each matching pair
     """
+    # nothing to match
     if len(clip_index) == 0 or len(ann_files) == 0:
         return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
+    # give each file an integer code, since match_intervals compares integers, not path strings
     clip_codes, clip_files = pd.factorize(clip_index.get_level_values(0))
     # code of each annotation's file in the unique clip files (-1: no clips for that file)
     ann_codes = pd.Index(clip_files).get_indexer(ann_files)

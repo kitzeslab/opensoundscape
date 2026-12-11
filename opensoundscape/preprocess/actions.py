@@ -44,6 +44,8 @@ class _ActionClassDict(dict):
     """
 
     def __missing__(self, key):
+        """called when a name is not registered (yet): import the torch actions, which register
+        themselves, and look again; raises KeyError if the name is still unknown"""
         if not _torch_actions_loaded():
             _load_torch_actions()
             if key in self:
@@ -56,11 +58,16 @@ _TORCH_ACTIONS_STATE = {"loaded": False}
 
 
 def _torch_actions_loaded():
+    """True once the torch-dependent actions have been imported"""
     return _TORCH_ACTIONS_STATE["loaded"]
 
 
 def _load_torch_actions():
-    """import the torch-dependent actions (raises ImportError without torch)"""
+    """import the module with the torch-dependent actions (raises ImportError without torch)
+
+    Returns:
+        the `_torch_actions` module
+    """
     from opensoundscape.preprocess import _torch_actions
 
     _TORCH_ACTIONS_STATE["loaded"] = True
@@ -68,9 +75,15 @@ def _load_torch_actions():
 
 
 def __getattr__(name):
-    """torch-dependent actions and helpers live in `_torch_actions` but are still available here"""
+    """look up names that are defined in `_torch_actions` (e.g. `actions.TorchSpectrogram`)
+
+    Keeps `opensoundscape.preprocess.actions.<name>` working for the torch-dependent actions,
+    importing them (and torch) only when one of them is requested.
+    """
+    # special attributes (such as __path__) are not ours
     if name.startswith("__"):
         raise AttributeError(name)
+    # without torch the names do not exist, which is reported as an ordinary missing attribute
     try:
         mod = _load_torch_actions()
     except ImportError as e:  # no torch: behave like any missing attribute
