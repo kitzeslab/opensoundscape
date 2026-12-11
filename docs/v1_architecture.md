@@ -110,6 +110,19 @@ class-index representation. The current pandas-based API is kept as a conversion
 Decision gate (M1): keep pandas as a core dependency (assumed: users expect DataFrames, and the benchmark does not justify removing it) but never as the internal type of hot paths.
 Arrow vs polars for the optional edge is deferred; the edge-conversion design makes it reversible.
 
+## 5b. Preprocessing: a list of actions
+
+Decided with the maintainer after reviewing the object stack of `preprocess/` (`BasePreprocessor`, a pandas Series of `Action` objects with `.params` Series, `AudioSample` as a mutable carrier, `bypass`/`break_on_*` flags). Most of that existed to allow modifying a preprocessor in place (`model.preprocessor.pipeline.to_tensor.set(...)`).
+
+- **A `Preprocessor` is an immutable ordered list of `Action`s; an `Action` is a function plus its parameters.** Names are kept (`Preprocessor`, `Action`). Each action is `fn(x, **params)`; the output of one is the input of the next. Defaults of `fn` are recorded in `params` so a saved preprocessor does not change when a default changes.
+- **No post-creation mutation.** Editing returns a new object: `replace(name, **params)`, `insert_before/after`, `remove`, `without_augmentations()` (the prediction-time view). Tweaks are `model.preprocessor = model.preprocessor.replace(...)`.
+- **One list, with an `augmentation` flag per action.** There are no separate preprocess and augment lists, so audio-space augmentations can run before the spectrogram and tensor-space ones after. The separation is a view (`without_augmentations()`). No stage-splitting constructors.
+- **Input is a clip, or `Audio`.** The first action (flagged `source=True`) loads: `load_audio(clip, sample_rate, duration, ...)` takes a path, `(file, start)`, `(file, start, end)` or a clip-table row (`end - start` is the clip length, else `duration`). With an `Audio` input the source action is skipped (and the audio resampled to the preprocessor's rate). `sample_rate` and `sample_duration` are read from the actions, not stored twice.
+- **Any callable is an action.** `Preprocessor([load_fn, my_fn])` runs in a session; saving needs importable functions (lambdas raise a clear error). Stateful callables implement `get_config()` / `from_config()`.
+- **JSON/YAML round trip** (`save`, `load`, `to_dict`, `from_dict`), with the function stored as a dotted name. `from_legacy_dict` converts saved 0.13 preprocessors (the one-time export path).
+- **Augmentation with labels leaves the preprocessor.** Background overlay (another clip added in audio space, labels unchanged) is an ordinary action with its own small loader (`Overlay(sources, weight, prob)`), no access to the pipeline or labels. Label-mixing is batch-level: `mixup(x, y)` on features with partners from the batch, labels combined with logical OR (`maximum` of multi-hot), as is the convention for spectrogram mixup. CutMix likewise. Both live in `ml` and are passed to training as `batch_augment=`. Audio-domain clip mixing with union labels is out of scope for v1.
+- **Prototype**: `opensoundscape/preprocess/pipeline.py` (no torch). Verified: output equal to the legacy `AudioPreprocessor`, and a converted legacy `SpectrogramPreprocessor` gives an identical tensor. The legacy classes stay until the bridge release; at v1 the old `preprocessors.py` and `actions.py` are deleted and `AudioPreprocessor`-style names become factory functions.
+
 ## 6. Model contract
 
 A model maps audio to **a dictionary of named outputs, each of a declared kind**. Any number of outputs is allowed (this is the general pattern for models that produce several things at once). `predict` and `embed` are conveniences for models with clip-level scores or features.

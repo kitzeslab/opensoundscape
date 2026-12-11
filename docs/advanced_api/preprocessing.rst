@@ -53,3 +53,12 @@ opensoundscape.preprocess.utils
 .. automodule:: opensoundscape.preprocess.utils
    :members:
    :show-inheritance:
+
+opensoundscape.preprocess.pipeline
+----------------------------------
+
+The list-of-actions ``Preprocessor`` (prototype of the v1 design, see ``docs/v1_architecture.md``).
+
+.. automodule:: opensoundscape.preprocess.pipeline
+   :members:
+   :show-inheritance:
