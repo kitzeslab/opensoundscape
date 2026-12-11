@@ -904,7 +904,7 @@ def test_predict_missing_file_with_dataloader_workers(missing_file_df, test_df):
         len(scores) == 3
     )  # should have one row with nan values for the invalid sample
     assert np.all([score != score for score in scores.iloc[2].values])
-    # assert len(invalid_samples) == 1 # doesn't work with multiprocessing mode
+    assert len(invalid_samples) == 1
 
 
 def test_predict_wrong_input_error(test_df):
@@ -1597,8 +1597,6 @@ def test_batch_forward_returns_requested_targets():
     )
     sample1.data = torch.randn(1, 224, 224)
     sample2.data = torch.randn(1, 224, 224)
-    sample1.is_alternative = False
-    sample2.is_alternative = False
 
     outs = model.batch_forward(
         [sample1, sample2], targets=[-1, model.network.layer4], avgpool=False
@@ -1608,14 +1606,8 @@ def test_batch_forward_returns_requested_targets():
     assert np.shape(outs[model.network.layer4]) == (2, 512, 7, 7)
 
 
-def test_call_masks_invalid_alternative_samples():
-    """Verify __call__() masks outputs to NaN for invalid/alternative samples.
-
-    When the preprocessing pipeline fails on a sample, it returns a placeholder
-    (alternative) sample. The model's __call__ method should detect these invalid
-    samples (via is_alternative attribute) and mask their outputs to NaN, preventing
-    them from being used in downstream processing or metrics calculations.
-    """
+def test_call_returns_nan_for_invalid_samples():
+    """__call__() should give nan outputs for samples that failed to preprocess"""
     model = cnn.SpectrogramClassifier(
         architecture="resnet18",
         classes=[0, 1],
@@ -1639,9 +1631,7 @@ def test_call_masks_invalid_alternative_samples():
         labels=labels,
     )
     sample1.data = torch.randn(1, 224, 224)
-    sample2.data = torch.randn(1, 224, 224)
-    sample1.is_alternative = False
-    sample2.is_alternative = True
+    sample2.data = None  # indicates failed preprocessing
 
     dataloader = torch.utils.data.DataLoader(
         [sample1, sample2], batch_size=2, collate_fn=identity
@@ -1925,7 +1915,7 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
 
     class FakeDataset(torch.utils.data.Dataset):
         def __init__(self, label_df):
-            self.dataset = types.SimpleNamespace(label_df=label_df)
+            self.label_df = label_df
             self._samples = [
                 types.SimpleNamespace(
                     source="tests/audio/silence_10s.mp3", start_time=0.0, duration=1.0
@@ -1940,9 +1930,6 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
 
         def __getitem__(self, idx):
             return self._samples[idx]
-
-        def report(self, log=None):
-            return pd.DataFrame(columns=["file", "start_time", "end_time", "error"])
 
     class FakeDB:
         def __init__(self):
@@ -2027,9 +2014,12 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
         ),
     )
 
-    model.predict_dataloader = lambda *args, **kwargs: torch.utils.data.DataLoader(
+    dataloader = torch.utils.data.DataLoader(
         FakeDataset(label_df), batch_size=1, collate_fn=identity
     )
+    # like SafeAudioDataloader.report()
+    dataloader.report = lambda log=None: pd.DataFrame(columns=["error"])
+    model.predict_dataloader = lambda *args, **kwargs: dataloader
     model._check_or_get_default_embedding_layer = lambda target_layer=None: "fake_layer"
     model.batch_forward = lambda batch_samples, targets, avgpool=True: {
         "fake_layer": np.ones((len(batch_samples), 2), dtype=np.float32)

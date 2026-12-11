@@ -7,7 +7,11 @@ import torch
 from torchmetrics import Accuracy
 
 import opensoundscape
-from opensoundscape.ml.dataloaders import SafeAudioDataloader, collate_audio_samples
+from opensoundscape.ml.dataloaders import (
+    SafeAudioDataloader,
+    collate_audio_samples,
+    filter_to_valid,
+)
 from opensoundscape.ml.loss import BCEWithLogitsLoss_hot
 from opensoundscape.preprocess.preprocessors import BasePreprocessor
 from opensoundscape.utils import identity
@@ -140,6 +144,13 @@ class BaseModule:
         Effects:
             logs metrics and loss to the current logger
         """
+        # Lightning mode: batches include samples that failed to preprocess
+        samples, _ = filter_to_valid(samples)
+        if len(samples) == 0:
+            # None tells Lightning to skip this batch. Lightning raises an error if using
+            # multiple devices, since the other devices would wait for this one
+            return None
+
         batch_tensors, batch_labels = collate_audio_samples(samples)
         batch_tensors = batch_tensors.to(self.device)
         batch_labels = batch_labels.to(self.device)
@@ -327,6 +338,11 @@ class BaseModule:
         """currently only used for lightning
 
         not used by SpectrogramClassifier"""
+        # batches include samples that failed to preprocess
+        samples, _ = filter_to_valid(samples)
+        if len(samples) == 0:
+            return None  # skip this batch
+
         batch_tensors, batch_labels = collate_audio_samples(samples)
         batch_tensors = batch_tensors.to(self.device)
         batch_labels = batch_labels.to(self.device)
@@ -386,7 +402,7 @@ class BaseModule:
             shuffle=True,  # SHUFFLE SAMPLES because we are training
             # use pin_memory=True when loading files on CPU and training on CUDA GPU
             pin_memory=self._should_pin_memory(),
-            invalid_sample_behavior="raise" if raise_errors else "substitute",
+            raise_errors=raise_errors,
             collate_fn=collate_fn,
             **kwargs,
         )
@@ -411,7 +427,7 @@ class BaseModule:
             shuffle=False,  # keep original order
             pin_memory=self._should_pin_memory(),
             collate_fn=collate_fn,
-            invalid_sample_behavior="raise" if raise_errors else "placeholder",
+            raise_errors=raise_errors,
             **kwargs,
         )
 

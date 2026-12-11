@@ -39,7 +39,7 @@ def test_predict_dataloader_wraps_single_path_and_sets_fixed_args():
     assert captured["samples"] == ["tests/audio/silence_10s.mp3"]
     assert captured["shuffle"] is False
     assert captured["pin_memory"] is False
-    assert captured["invalid_sample_behavior"] == "raise"
+    assert captured["raise_errors"] is True
     assert captured["batch_size"] == 3
 
 
