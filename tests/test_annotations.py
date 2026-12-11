@@ -1062,6 +1062,7 @@ def test_to_from_csv(boxed_annotations, saved_csv):
     assert boxed_annotations.df.equals(loaded.df)
 
 
+@pytest.mark.filterwarnings("ignore:find_overlapping_idxs_in_clip_df is deprecated")
 def test_find_overlapping_idxs_in_clip_df(boxed_annotations):
     clip_df = generate_clip_times_df(5, clip_duration=1.0, clip_overlap=0)
     # make it a multi-index, with the first level being the audio file, second being start, third being end time
@@ -1225,3 +1226,13 @@ def test_train_test_split_ann_files_None(boxed_annotations_2_files):
     assert isinstance(test, BoxedAnnotations)
     assert train.annotation_files is None
     assert test.annotation_files is None
+
+
+def test_find_overlapping_idxs_in_clip_df_is_deprecated():
+    clip_df = generate_clip_times_df(5, clip_duration=1.0, clip_overlap=0)
+    clip_df["audio_file"] = "audio_file.wav"
+    clip_df = clip_df.set_index(["audio_file", "start_time", "end_time"])
+    with pytest.warns(DeprecationWarning, match="v0.14.0"):
+        annotations.find_overlapping_idxs_in_clip_df(
+            "audio_file.wav", 0, 1, clip_df, min_label_overlap=0.25
+        )

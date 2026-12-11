@@ -1593,6 +1593,8 @@ def find_overlapping_idxs_in_clip_df(
     min_label_fraction=None,
 ):
     """
+    Deprecated: will be removed in v0.14.0; use `BoxedAnnotations.labels_on_index()`.
+
     Finds the (file, start_time, end_time) index values for the rows in the clip_df that overlap with the annotation_start and annotation_end
     Args:
         file: audio file path/name the annotation corresponds to; clip_df is filtered to this file
@@ -1616,6 +1618,13 @@ def find_overlapping_idxs_in_clip_df(
          Returns:
         [(file, start_time, end_time)]) Multi-index values for the rows in the clip_df that overlap with the annotation_start and annotation_end.
     """
+    warnings.warn(
+        "find_overlapping_idxs_in_clip_df is deprecated and will be removed in v0.14.0. "
+        "It scans the whole clip_df for each annotation, which is slow for large tables. "
+        "Use BoxedAnnotations.labels_on_index() to label clips.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     # filter to rows corresponding to this file
     clip_df = clip_df.loc[clip_df.index.get_level_values(0) == file]
     # ignore all rows that start after the annotation ends. Start is level 1 of multi-index

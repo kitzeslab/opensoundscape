@@ -11,6 +11,10 @@ complete notes and lists of merged pull requests.
 
 ## [Unreleased]
 
+### Deprecated
+
+- `annotations.find_overlapping_idxs_in_clip_df()` is no longer used by `labels_on_index()` and is slow for large tables (it scans the whole clip table). It now emits a `DeprecationWarning` and will be removed in v0.14.0.
+
 ### Fixed
 
 - `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned
