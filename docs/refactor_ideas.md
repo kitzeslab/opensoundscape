@@ -87,3 +87,18 @@ broad speculation. Add dated entries; strike through or delete when addressed.
   `spectrogram.py` / `visualization.py` is the next cheap win. In `ml`, `tqdm.autonotebook` triggers IPython/ipywidgets imports.
 - The zoo's `Perch2ONNX` (and any subclass of the old `ONNXModel`) breaks with the new light `ONNXModel`; consider a deprecated
   compatibility shim (`SpectrogramClassifier`-style `.preprocessor` property) if downstream breakage matters.
+
+## Added during M1
+
+- **TorchMetrics is too tightly integrated** (maintainer note). Metrics are wrapped in `torchmetrics.MetricCollection` objects owned
+  by the model and rebuilt whenever classes change (which is why zoo subclasses needed private hooks), and the structure follows
+  TorchMetrics' update/compute/reset design more than what the package needs. Plan: simple numpy functions (`metrics.py` already has
+  most: per-class average precision, ROC AUC, confusion counts) computed from `Scores` and labels, with an optional thin adapter to
+  TorchMetrics for users who want it. This removes metric state from the model, simplifies `TrainingRun` (M4), and makes evaluation
+  work without torch. Add to M4 scope.
+- `BoxedAnnotations` keeps pandas internally for now: in v1 it is replaced by `Events` (M6), so rewriting its internals on arrays
+  would be throw-away work. The hot path (`labels_on_index`) already uses the array kernel, and `to_events()` / `from_events()` convert.
+- `BoxedAnnotations.from_raven_files` ignored a user-supplied `column_mapping_dict` (the dict was overwritten before being merged);
+  fixed when the reader moved to `integrations/raven.py`.
+- Missing labels: pandas 3 stores `None` as `NaN` in string columns. `Events` uses integer label ids with an explicit "no label"
+  code, so it avoids the ambiguity; `BoxedAnnotations.subset` now treats `None` and `NaN` the same.

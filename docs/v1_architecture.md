@@ -208,7 +208,7 @@ The working documents (`docs/v1_*.md`, `light_deps_progress.md`, `refactor_ideas
 
 ## 10. Sequence and exit criteria
 
-Progress: **M0 done** ([v1_inventory.md](v1_inventory.md)); **M1b partly done**: `opensoundscape.data` has `Clips`, `Scores`, `Features` and `Events` with pandas round trips, `Events.to_clip_labels` (1.2M clips with 400k events: 0.17 s, identical to `BoxedAnnotations.labels_on_index`) and `BoxedAnnotations.to_events()` / `from_events()`; still to do: rewrite `BoxedAnnotations` internals on `Events`, move Raven/crowsetta I/O out, lift the `pandas<3` cap; **M1a done** (branch `perf/clip-labels`, merged into `light_deps`: `labels_on_index` 96k clips 75 s -> 0.02 s, 1.2M clips 0.25 s, outputs identical to the old algorithm).
+Progress: **M0 done** ([v1_inventory.md](v1_inventory.md)); **M1b partly done**: `opensoundscape.data` has `Clips`, `Scores`, `Features` and `Events` with pandas round trips, `Events.to_clip_labels` (1.2M clips with 400k events: 0.17 s, identical to `BoxedAnnotations.labels_on_index`) and `BoxedAnnotations.to_events()` / `from_events()`; **M1 completed otherwise**: Raven/crowsetta I/O moved to `integrations/` (BoxedAnnotations methods delegate), `pandas<3` cap lifted (suite passes on pandas 2 and 3, CI job added); `BoxedAnnotations` internals intentionally stay on pandas because `Events` replaces the class in M6; **M1a done** (branch `perf/clip-labels`, merged into `light_deps`: `labels_on_index` 96k clips 75 s -> 0.02 s, 1.2M clips 0.25 s, outputs identical to the old algorithm).
 
 | Milestone | Content | Exit criteria |
 |---|---|---|

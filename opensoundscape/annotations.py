@@ -22,20 +22,9 @@ import scipy.sparse
 
 from opensoundscape.data._intervals import match_intervals
 
-try:
-    import crowsetta
-except:
-    crowsetta = None
-
-
-def check_crowsetta_installed():
-    """raise helpful error if optional dependency not installed"""
-    if crowsetta is None:
-        raise ImportError(
-            """This function requires the optional dependency `crowsetta` which is not
-                          installed in the current python environment. Use `pip install crowsetta`
-                          to install it."""
-        )
+from opensoundscape.integrations.crowsetta import (
+    check_crowsetta_installed,
+)  # noqa: F401 (re-export)
 
 
 class BoxedAnnotations:
@@ -186,173 +175,21 @@ class BoxedAnnotations:
             BoxedAnnotations object containing annotations from the Raven files
             (the .df attribute is a dataframe containing each annotation)
         """
-        # check input type of raven_files and audio_files
-        # if a single path is passed, convert to list
+        from opensoundscape.integrations.raven import read_selection_tables
+
+        df = read_selection_tables(
+            raven_files,
+            annotation_column,
+            audio_files=audio_files,
+            keep_extra_columns=keep_extra_columns,
+            column_mapping_dict=column_mapping_dict,
+            warn_no_annotations=warn_no_annotations,
+        )
         if isinstance(raven_files, (str, Path)):
             raven_files = [raven_files]
-        else:
-            assert (
-                len(raven_files) > 0
-            ), "raven_files must be a non-empty list or iterable"
-            assert isinstance(
-                raven_files[0], (str, Path)
-            ), f"raven_files must be an iterable of string or pathlib.Path, or a single string or pathlib.Path. Got type: {type(raven_files)}"
-
         if isinstance(audio_files, (str, Path)):
             audio_files = [audio_files]
-        else:
-            if audio_files is not None:
-                assert isinstance(
-                    audio_files[0], (str, Path)
-                ), f"audio_files must be an iterable of string or pathlib.Path, or a single string or pathlib.Path. Got type: {type(audio_files)}"
-
-        if audio_files is not None:
-            assert len(audio_files) == len(raven_files), """
-            `audio_files` and `raven_files` lists must have one-to-one correspondence,
-            but their lengths did not match.
-            """
-
-        assert isinstance(
-            annotation_column, (str, int, type(None), list, tuple)
-        ), "Annotation column index has to be a string, integer, list, tuple, or None."
-
-        all_file_dfs = []
-
-        # mapping of Raven file columns to standard opensoundscape names
-        # key: Raven file; value: opensoundscape name
-        column_mapping_dict = {
-            "Begin Time (s)": "start_time",
-            "End Time (s)": "end_time",
-            "Low Freq (Hz)": "low_f",
-            "High Freq (Hz)": "high_f",
-        }
-        # update defaults with any user-specified mappings
-        column_mapping_dict.update(column_mapping_dict or {})
-
-        for i, raven_file in enumerate(raven_files):
-            df = pd.read_csv(raven_file, delimiter="\t")
-            if df.empty and warn_no_annotations:
-                warnings.warn(f"{raven_file} has zero rows.")
-                continue
-
-            # handle varioius options for specifying the annotation column
-            if isinstance(annotation_column, str):
-                # annotation_column is a string that is present in the annotation file's header
-                try:
-                    df = df.rename(
-                        columns={
-                            annotation_column: "annotation",
-                        },
-                        errors="raise",
-                    )
-                except KeyError as e:
-                    raise KeyError(
-                        f"Specified column name, {annotation_column}, does not match any of the column names in the annotation file: "
-                        f"{list(df.columns)}. "
-                        f"Please provide an annotation column name that exists or None!"
-                    ) from e
-
-            elif isinstance(annotation_column, int):
-                # using the column number to specify which column contains annotations
-                # first column is 1, second is 2, etc
-                if not 0 <= annotation_column < len(df.columns):
-                    # ensure column number is within bounds
-                    raise IndexError(
-                        f"""Specified annotation column index ({annotation_column}) is out of bounds
-                        of the columns in the annotation file. Please provide a number between 0 and
-                        {len(df.columns)-1}! Please keep in mind Python uses zero-based indexing,
-                        meaning the column numbers start at 0."""
-                    )
-                df = df.rename(
-                    columns={
-                        df.columns[annotation_column]: "annotation",
-                    },
-                    errors="raise",
-                )
-            elif isinstance(annotation_column, (list, tuple)):
-                annotation_column = list(annotation_column)
-                # make sure exactly one value from annotation_column is in the df.columns
-                matching_cols = [col for col in annotation_column if col in df.columns]
-                if len(matching_cols) == 0:
-                    raise KeyError(
-                        f"None of the specified annotation columns, {annotation_column}, "
-                        f"match any of the column names in the annotation file: {list(df.columns)} "
-                        f"when attempting to load {raven_file}. "
-                        f"Please ensure all raven files contain one of the specified annotation_column values."
-                    )
-                elif len(matching_cols) > 1:
-                    raise KeyError(
-                        f"Multiple columns in the annotation file match the specified annotation columns: "
-                        f"{matching_cols}. when attempting to load {raven_file}. "
-                        "Please ensure only one column in each raven file matches a value listed in annotation_columns"
-                    )
-                else:
-                    # rename the column to 'annotation'
-                    df = df.rename(
-                        columns={
-                            matching_cols[0]: "annotation",
-                        },
-                        errors="raise",
-                    )
-
-            else:
-                # None was passed to annotation_column
-                # we'll create an empty `annotation` column
-                df["annotation"] = pd.Series(dtype="object")
-
-            # rename Raven columns to standard opensoundscape names
-            try:
-                df = df.rename(
-                    columns=column_mapping_dict,
-                    errors="raise",
-                )
-            except KeyError as e:
-                raise KeyError(
-                    "Raven file is missing a required column. "
-                    "Raven files must have columns matching the following names: "
-                    f"{column_mapping_dict.keys()}"
-                ) from e
-
-            # add column containing the raven file path
-            df["annotation_file"] = raven_file
-
-            # add audio file column
-            if audio_files is not None:
-                df["audio_file"] = audio_files[i]
-            else:
-                df["audio_file"] = np.nan
-
-            # subset and re-order columns
-            if hasattr(keep_extra_columns, "__iter__"):
-                # keep the desired columns
-                # if values in keep_extra_columns are missing, fill with nan
-                df = df.reindex(
-                    columns=cls._standard_cols + list(keep_extra_columns),
-                    fill_value=np.nan,
-                )
-            elif not keep_extra_columns:
-                # only keep required columns
-                df = df.reindex(columns=cls._standard_cols)
-            else:
-                # keep all columns
-                pass
-
-            all_file_dfs.append(df)
-
-        if len(all_file_dfs) > 0:
-            # we drop the original index from the Raven annotations when we combine tables
-            # if the dataframes have different columns, we fill missing columns with nan values
-            # and keep all unique columns
-            all_annotations_df = pd.concat(all_file_dfs).reset_index(drop=True)
-
-        else:
-            all_annotations_df = pd.DataFrame(columns=cls._required_cols)
-
-        return cls(
-            df=all_annotations_df,
-            annotation_files=raven_files,
-            audio_files=audio_files,
-        )
+        return cls(df=df, annotation_files=raven_files, audio_files=audio_files)
 
     @classmethod
     def from_crowsetta_bbox(cls, bbox, audio_file, annotation_file):
@@ -369,20 +206,9 @@ class BoxedAnnotations:
         this classmethod is used by from_crowsetta()
 
         """
-        return cls(
-            df=pd.DataFrame(
-                {
-                    "audio_file": audio_file,
-                    "annotation_file": annotation_file,
-                    "annotation": bbox.label,
-                    "start_time": bbox.onset,
-                    "end_time": bbox.offset,
-                    "low_f": bbox.low_freq,
-                    "high_f": bbox.high_freq,
-                },
-                index=[0],
-            )
-        )
+        from opensoundscape.integrations.crowsetta import bbox_to_df
+
+        return cls(df=bbox_to_df(bbox, audio_file, annotation_file))
 
     @classmethod
     def from_crowsetta_seq(cls, seq, audio_file, annotation_file):
@@ -407,21 +233,9 @@ class BoxedAnnotations:
 
         this classmethod is used by from_crowsetta()
         """
-        return cls(
-            df=pd.DataFrame(
-                {
-                    "audio_file": audio_file,
-                    "annotation_file": annotation_file,
-                    "annotation": seq.labels,
-                    "start_time": seq.onsets_s,
-                    "end_time": seq.offsets_s,
-                    "low_f": None,
-                    "high_f": None,
-                    "onset_sample": seq.onset_samples,
-                    "offset_sample": seq.offset_samples,
-                }
-            )
-        )
+        from opensoundscape.integrations.crowsetta import sequence_to_df
+
+        return cls(df=sequence_to_df(seq, audio_file, annotation_file))
 
     @classmethod
     def from_crowsetta(cls, annotations, audio_files=None, annotation_files=None):
@@ -444,53 +258,12 @@ class BoxedAnnotations:
 
         Note: if an empty list is passed, creates empty BoxedAnnotations object
         """
-        check_crowsetta_installed()  # raises helpful error if optional dependency is missing
+        from opensoundscape.integrations.crowsetta import annotations_to_df
 
-        # store individual objects in a list, starting with an empty BoxedAnnotations object
-        boxed_anns = []
-
-        if type(annotations) == crowsetta.Annotation:
-            annotations = [
-                annotations
-            ]  # now we have a list of Annotation regardless of user input
-        for ann_i, ann in enumerate(annotations):
-            assert (
-                type(ann) == crowsetta.Annotation
-            ), f"`annotations` must be a list of crowsetta.Annotations objects, got {type(ann)}"
-
-            # handle three cases: Annotations has .bbox: list of BBox or .seq: Sequence, or .sequence: list of Sequence
-            if hasattr(ann, "bboxes"):
-                for bbox in ann.bboxes:
-                    # ann.bbox is a list of BBox objects with attributes
-                    ba = cls.from_crowsetta_bbox(
-                        bbox,
-                        annotation_file=ann.annot_path,
-                        audio_file=ann.notated_path,
-                    )
-                    ba.df["annotation_id"] = ann_i  # keep record of annotation number
-                    boxed_anns.append(ba)
-            else:  # create BoxedAnnotations objects from ann.seq (crowsetta.Sequence's)
-                # ann.seq might be a list of Sequence or just a Sequence object
-                # if single object, convert to list for consistency
-                if type(ann.seq) == crowsetta.Sequence:
-                    seqs = [ann.seq]
-                else:
-                    seqs = ann.seq
-
-                for seq_i, seq in enumerate(seqs):
-                    ba = cls.from_crowsetta_seq(
-                        seq=seq,
-                        annotation_file=ann.annot_path,
-                        audio_file=ann.notated_path,
-                    )
-                    ba.df["sequence_id"] = seq_i  # keep record of sequence number
-                    ba.df["annotation_id"] = ann_i  # keep record of annotation number
-                    boxed_anns.append(ba)
-
-        ba = cls.concat(boxed_anns)
+        df = annotations_to_df(annotations)
+        ba = cls(df)
         ba.audio_files = audio_files
         ba.annotation_files = annotation_files
-
         return ba
 
     @classmethod
@@ -544,69 +317,11 @@ class BoxedAnnotations:
         annotation column. Additional columns will not be shown in the Raven
         Lite interface.
         """
-        assert Path(save_dir).exists(), f"Output directory {save_dir} does not exist"
+        from opensoundscape.integrations.raven import write_selection_tables
 
         if audio_files is None:
-            if self.audio_files is None:
-                raise ValueError(
-                    "`audio_files` must be specified since `self.audio` is `None`."
-                    "This function creates one annotation file per item in `audio_files`."
-                )
             audio_files = self.audio_files
-
-        df = self.df.copy()  # avoid modifying df of original object
-
-        # rename columns to match Raven defaults
-        df = df.rename(
-            columns={
-                "start_time": "Begin Time (s)",
-                "end_time": "End Time (s)",
-                "low_f": "Low Freq (Hz)",
-                "high_f": "High Freq (Hz)",
-            }
-        )
-
-        # warn user if self.df has audio files not in `audio_files`
-        # because these won't make it into any of the output files
-        if audio_files is not None:
-            if len(set(df["audio_file"].unique()) - set(audio_files)) > 0:
-                warnings.warn("""
-                    Some audio files in self.df['audio_file'] are not in `audio_files`.
-                    Annotations from these files will not be saved to Raven files.
-
-                    Consider passing `audio_files=ba.df['audio_file'].unique()` if 
-                    you want to save an annotation file for each file in `.df`.
-                    """)
-
-        # make list of unique files, while retaining order
-        # we will create one selection table for each file
-        # this list may contain NaN, which we handle below
-        unique_files = [] if audio_files is None else unique(audio_files)
-
-        # If file names are not unique, raise an Exception
-        # otherwise, multiple selection table files with the same name would be
-        # written to one directory
-        file_stems = set([Path(f).stem for f in unique_files])
-        if len(file_stems) < len(unique_files):  # TODO write test for this exception
-            raise Exception("""
-                File names were not unique! Some files in different folders have the same name.
-                This is not allowed since we plan to save each file's annotations to a
-                selection table with the same name in `save_dir`.  
-
-                Consider subsetting `.df` to avoid this issue. 
-                """)
-
-        # save each file's annotations to a separate raven-formatted txt file
-        for file in unique_files:
-            # for NaN values of file, call the output file "unspecified_audio.selections.txt"
-            if not file == file:
-                file_df = df[df["audio_file"].isnull()]
-                fname = "unspecified_audio.selections.txt"
-            else:
-                # subset to annotations for this file
-                file_df = df[df["audio_file"] == file]
-                fname = f"{Path(file).stem}.selections.txt"
-            file_df.to_csv(f"{save_dir}/{fname}", sep="\t", index=False)
+        write_selection_tables(self.df, save_dir, audio_files)
 
     def to_crowsetta(
         self, mode="bbox", ignore_annotation_id=False, ignore_sequence_id=False
@@ -641,58 +356,14 @@ class BoxedAnnotations:
             - if mode=='bbox', Annotations have attribute .bboxes
             - if mode=='sequence', Annotations have attribute .seq)
         """
-        check_crowsetta_installed()  # raise helpful error if optional dependency not installed
-        assert mode in ("bbox", "sequence"), "invalid mode, choose 'bbox' or 'sequence'"
+        from opensoundscape.integrations.crowsetta import df_to_annotations
 
-        ann_objects = []  # we plan to return a list of crowsetta.Annotation objects
-
-        # iterate through each unique combination of audio file and annotation file
-        for aud_file, ann_file in list(
-            self.df.groupby(["audio_file", "annotation_file"]).groups.keys()
-        ):
-            subset = self.df[
-                (self.df["audio_file"] == aud_file)
-                & (self.df["annotation_file"] == ann_file)
-            ]
-
-            # if `annotation_id` column is present, make one Annotation per unique value
-            # (unless user passes `ignore_annotation_id=True`)
-            # otherwise, just make one Annotation with all rows
-            if not "annotation_id" in subset.columns or ignore_annotation_id:
-                subset["annotation_id"] = 0
-
-            for ann_id in subset["annotation_id"].unique():
-                ann_labels = subset[subset["annotation_id"] == ann_id]
-
-                # create crowsetta Annotation object
-                seq = None
-                bboxes = None
-                if mode == "bbox":
-                    bboxes = _df_to_crowsetta_bboxes(ann_labels)
-
-                else:
-                    # create Sequences:
-                    # if `sequence_id` column is present,
-                    # (and user has not passed ignore_sequence_id=True),
-                    # make one Annotation per unique value
-                    # otherwise, just make one Annotation using all rows
-                    if "sequence_id" in ann_labels.columns and (not ignore_sequence_id):
-                        seq = []  # one per `annotation_id` value
-                        for seq_id in ann_labels["sequence_id"].unique():
-                            seq_labels = ann_labels[ann_labels["sequence_id"] == seq_id]
-                            seq.append(_df_to_crowsetta_sequence(seq_labels))
-                    else:
-                        seq = _df_to_crowsetta_sequence(ann_labels)
-
-                ann_objects.append(
-                    crowsetta.Annotation(
-                        annot_path=ann_file,
-                        notated_path=aud_file,
-                        seq=seq,
-                        bboxes=bboxes,
-                    )
-                )
-        return ann_objects
+        return df_to_annotations(
+            self.df,
+            mode=mode,
+            ignore_annotation_id=ignore_annotation_id,
+            ignore_sequence_id=ignore_sequence_id,
+        )
 
     def to_events(self):
         """convert to an `opensoundscape.data.Events` table (array-based, see that class)
@@ -746,7 +417,13 @@ class BoxedAnnotations:
             new BoxedAnnotations object containing only annotations in `classes`
         """
         df = self.df.copy()  # avoid modifying df of original object
-        df = df[df["annotation"].apply(lambda x: x in classes)]
+        # None and NaN both mean "no label" (pandas >= 3 stores None as NaN in string columns)
+        keep_missing = any(c is None or c != c for c in classes)
+        labels = [c for c in classes if not (c is None or c != c)]
+        keep = df["annotation"].isin(labels)
+        if keep_missing:
+            keep = keep | df["annotation"].isnull()
+        df = df[keep]
         # keep the same lists of annotation_files and audio_files
         return self._spawn(df=df)
 
@@ -1495,43 +1172,6 @@ def multi_hot_to_categorical(labels, classes):
     #     ]
     # else:
     #     return [list(classes[np.array(row).astype(bool)]) for row in labels]
-
-
-def _df_to_crowsetta_sequence(df):
-    """create a crowsetta.Sequence from BoxedAnnotations style dataframe"""
-    check_crowsetta_installed()  # raise helpful error if optional dependency not installed
-    return crowsetta.Sequence.from_dict(
-        {
-            "onset_samples": (
-                df["onset_sample"].values if "onset_sample" in df.columns else None
-            ),
-            "offset_samples": (
-                df["offset_samples"].values if "offset_samples" in df.columns else None
-            ),
-            "onsets_s": df["start_time"].astype(float).values,
-            "offsets_s": df["end_time"].astype(float).values,
-            "labels": df["annotation"].values,
-        }
-    )
-
-
-def _df_to_crowsetta_bboxes(df):
-    """create list of crowsetta.BBoxes from BoxedAnnotations style dataframe"""
-    check_crowsetta_installed()  # raise helpful error if optional dependency not installed
-    # ensure we have a unique index
-    df = df.reset_index(drop=True)
-
-    # create crowsetta Annotation object
-    return [
-        crowsetta.BBox(
-            label=df.at[i, "annotation"],
-            onset=df.at[i, "start_time"],
-            offset=df.at[i, "end_time"],
-            low_freq=df.at[i, "low_f"],
-            high_freq=df.at[i, "high_f"],
-        )
-        for i in df.index
-    ]
 
 
 def _match_annotations_to_clips(

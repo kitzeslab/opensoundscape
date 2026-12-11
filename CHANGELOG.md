@@ -63,11 +63,16 @@ complete notes and lists of merged pull requests.
 
 ### Added
 
+- `opensoundscape.integrations.raven` and `.crowsetta`: Raven selection-table and crowsetta I/O as functions on DataFrames (advanced API). `BoxedAnnotations.from_raven_files`, `to_raven_files`, `from_crowsetta`, `to_crowsetta` call them and behave as before.
+
 - New provisional namespace `opensoundscape.data` with array-based containers `Clips` (the successor of `clip_df`), `Scores`, `Features` and `Events` (annotations and detections), which convert to and from
   pandas DataFrames (`from_pandas`, `to_pandas`). `Events.to_clip_labels()` labels clips from events with the same results as `BoxedAnnotations.labels_on_index()`, and
   `BoxedAnnotations.to_events()` / `from_events()` convert between the two. See `docs/v1_architecture.md`.
 
 ### Fixed
+
+- `BoxedAnnotations.from_raven_files` ignored a user-supplied `column_mapping_dict`.
+- pandas 3 is supported (`pandas>=2`); `BoxedAnnotations.subset` treats `None` and `NaN` labels alike.
 
 - `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned
   the whole clip table, so time grew with annotations x clips (about 75 s for 96,000 clips and 32,000 annotations). It now matches annotations

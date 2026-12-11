@@ -21,8 +21,7 @@ authors = [
 dependencies = [
   "numpy>2.0",
   "scipy>=1.15",
-  # pandas 3 changes None->NaN in string columns, which BoxedAnnotations does not handle yet
-  "pandas>=1.3,<3",
+  "pandas>=2",  # tested with pandas 2 and 3
   "soundfile>=0.13.1",
   "soxr>=0.5.0",
   "matplotlib>=3.9.4",

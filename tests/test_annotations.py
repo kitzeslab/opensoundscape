@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from opensoundscape.integrations import crowsetta as crowsetta_adapter
 import pytest
 from pathlib import Path
 import pandas as pd
@@ -320,6 +321,11 @@ def test_to_raven_files(boxed_annotations, saved_raven_file):
     assert not saved_raven_file.exists()
     boxed_annotations.to_raven_files(saved_raven_file.parent)
     assert saved_raven_file.exists()
+
+
+def _labels(series):
+    """set of labels with missing values as None (pandas >= 3 stores them as NaN)"""
+    return {None if x is None or x != x else x for x in series}
 
 
 def test_subset(boxed_annotations):
@@ -695,7 +701,7 @@ def test_clip_labels_overlap(boxed_annotations):
 
 def test_convert_labels(boxed_annotations):
     boxed_annotations1 = boxed_annotations.convert_labels({"a": "c"})
-    assert set(boxed_annotations1.df["annotation"]) == {"b", "c", None}
+    assert _labels(boxed_annotations1.df["annotation"]) == {"b", "c", None}
     # should retain properties, issue #916
     assert boxed_annotations1.audio_files == boxed_annotations.audio_files
 
@@ -703,12 +709,12 @@ def test_convert_labels(boxed_annotations):
 def test_convert_labels_df(boxed_annotations):
     df = pd.DataFrame({0: ["a"], 1: ["c"]})
     boxed_annotations = boxed_annotations.convert_labels(df)
-    assert set(boxed_annotations.df["annotation"]) == {"b", "c", None}
+    assert _labels(boxed_annotations.df["annotation"]) == {"b", "c", None}
 
 
 def test_convert_labels_empty(boxed_annotations):
     boxed_annotations = boxed_annotations.convert_labels({})
-    assert set(boxed_annotations.df["annotation"]) == {"a", "b", None}
+    assert _labels(boxed_annotations.df["annotation"]) == {"a", "b", None}
 
 
 def test_convert_labels_wrong_type(boxed_annotations):
@@ -944,7 +950,8 @@ def test_to_and_from_crowsetta(boxed_annotations_2_files):
 
     # Note: order of annotations is not retained
     # because of the .groupby call
-    assert set(ba2.df.annotation) == set([None, "a", "b"])
+    assert set(ba2.df.annotation.dropna()) == {"a", "b"}
+    assert ba2.df.annotation.isnull().any()  # (None or NaN depending on pandas version)
 
     # should contain .audio_files and .annotation_files
     assert ba2.annotation_files == ba.annotation_files
@@ -966,7 +973,7 @@ def test_to_and_from_crowsetta(boxed_annotations_2_files):
 
     # order of annotations is not retained
     # because of the .groupby call
-    assert set(ba3.df.annotation) == set([None, "a", "b"])
+    assert _labels(ba3.df.annotation) == {None, "a", "b"}
 
 
 def test_crowsetta_annotation_id(boxed_annotations_2_files):
@@ -1034,19 +1041,19 @@ def test_from_crowsetta_seq():
 
 
 def test_df_to_crowsetta_bbox(boxed_annotations):
-    bboxes = annotations._df_to_crowsetta_bboxes(boxed_annotations.df)
+    bboxes = crowsetta_adapter.df_to_crowsetta_bboxes(boxed_annotations.df)
     assert type(bboxes[0]) == crowsetta.BBox
     assert len(bboxes) == 3
 
 
 def test_df_to_crowsetta_sequence(boxed_annotations):
-    sequence = annotations._df_to_crowsetta_sequence(boxed_annotations.df)
+    sequence = crowsetta_adapter.df_to_crowsetta_sequence(boxed_annotations.df)
     assert type(sequence) == crowsetta.Sequence
     assert len(sequence.onsets_s) == 3
 
 
 def test_df_to_crowsetta_sequence(boxed_annotations):
-    sequence = annotations._df_to_crowsetta_sequence(boxed_annotations.df)
+    sequence = crowsetta_adapter.df_to_crowsetta_sequence(boxed_annotations.df)
     assert type(sequence) == crowsetta.Sequence
     assert len(sequence.onsets_s) == 3
 
@@ -1227,3 +1234,32 @@ def test_train_test_split_ann_files_None(boxed_annotations_2_files):
     assert isinstance(test, BoxedAnnotations)
     assert train.annotation_files is None
     assert test.annotation_files is None
+
+
+def test_raven_reader_applies_user_column_mapping(tmp_path):
+    """a user-provided column_mapping_dict must be used (it was silently ignored before)"""
+    f = tmp_path / "x.txt"
+    pd.DataFrame(
+        {
+            "Start": [1.0],
+            "Begin Time (s)": [
+                9.0
+            ],  # default name present too: mapping must win only for its keys
+            "End Time (s)": [2.0],
+            "Low Freq (Hz)": [100.0],
+            "High Freq (Hz)": [200.0],
+            "label": ["a"],
+        }
+    ).to_csv(f, sep="\t", index=False)
+    ba = BoxedAnnotations.from_raven_files(
+        [f],
+        "label",
+        column_mapping_dict={"Start": "start_time", "Begin Time (s)": "orig"},
+    )
+    assert ba.df["start_time"].tolist() == [1.0]
+
+
+def test_integration_modules_import_without_side_effects():
+    from opensoundscape.integrations import raven, crowsetta as cro
+
+    assert callable(raven.read_selection_tables) and callable(cro.annotations_to_df)
