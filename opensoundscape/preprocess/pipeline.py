@@ -111,6 +111,53 @@ def trim_to_duration(audio, duration, extend=True, random_start=False, tol=1e-10
     return audio.trim(start, start + duration)
 
 
+class Overlay:
+    """action: add a randomly chosen background clip to the audio (labels are not changed)
+
+    Use as `Action(Overlay(sources, weight=(0.1, 0.5), prob=0.5), name="overlay", augmentation=True)`.
+    The partner clip is loaded here, in audio space, and resampled/trimmed/extended to match.
+
+    Args:
+        sources: audio files, or clips `(file, start, end)`, to draw from
+        weight: weight of the partner in the sum `(1 - w) * audio + w * partner`, a number
+            or a `(low, high)` range to draw from uniformly
+        prob: probability that an overlay is applied to a given clip
+    """
+
+    def __init__(self, sources, weight=(0.1, 0.5), prob=0.5):
+        self.sources = [
+            str(s) if isinstance(s, (str, Path)) else tuple(s) for s in sources
+        ]
+        if len(self.sources) == 0:
+            raise ValueError("Overlay needs at least one source clip")
+        self.weight = weight
+        self.prob = prob
+
+    def __call__(self, audio):
+        if np.random.uniform() >= self.prob:
+            return audio
+        file, start, end = _parse_clip(
+            self.sources[np.random.randint(len(self.sources))]
+        )
+        other = load_audio(
+            (file, start, end if end is not None else None),
+            sample_rate=audio.sample_rate,
+            duration=audio.duration,
+        )
+        other = other.extend_to(audio.duration).trim(0, audio.duration)
+        w = self.weight if np.isscalar(self.weight) else np.random.uniform(*self.weight)
+        n = min(len(audio.samples), len(other.samples))
+        mixed = (1 - w) * audio.samples[:n] + w * other.samples[:n]
+        return Audio(mixed.astype(audio.samples.dtype), audio.sample_rate)
+
+    def get_config(self):
+        return dict(sources=self.sources, weight=self.weight, prob=self.prob)
+
+    @classmethod
+    def from_config(cls, config):
+        return cls(**config)
+
+
 def spectrogram_to_tensor(spectrogram, shape=None, channels=1, **kwargs):
     """`Spectrogram.to_image` returning a torch tensor (needs torch)"""
     return spectrogram.to_image(

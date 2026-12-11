@@ -200,3 +200,21 @@ def test_legacy_conversion_audio_and_spectrogram():
                 },
             )
         )
+
+
+def test_overlay_action(tmp_path):
+    pre = Preprocessor(
+        [
+            Action(load_audio, source=True, sample_rate=22050, duration=2.0),
+            Action(trim_to_duration, duration=2.0),
+            Action(pl.Overlay([LONG, (LONG, 20.0, 22.0)], weight=0.5, prob=1.0), name="overlay", augmentation=True),
+        ]
+    )  # fmt: skip
+    plain, mixed = pre.without_augmentations()((WAV, 0)), pre((WAV, 0))
+    assert mixed.sample_rate == 22050 and len(mixed.samples) == len(plain.samples)
+    assert not np.array_equal(mixed.samples, plain.samples)
+    # the action survives a save / load
+    pre.save(tmp_path / "o.json")
+    again = Preprocessor.load(tmp_path / "o.json")
+    assert again["overlay"].fn.sources == pre["overlay"].fn.sources
+    assert again((WAV, 0)).sample_rate == 22050

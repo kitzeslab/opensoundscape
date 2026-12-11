@@ -6,6 +6,7 @@ etc.
 
 from pathlib import Path
 import itertools
+from itertools import chain
 import pandas as pd
 import numpy as np
 import warnings
