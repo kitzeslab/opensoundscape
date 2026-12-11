@@ -21,7 +21,6 @@ from opensoundscape.preprocess._io import NumpyTypeDecoder, NumpyTypeEncoder
 from opensoundscape.preprocess.pipeline import (
     Preprocessor,
     audio_preprocessor,
-    from_legacy_dict,
 )
 from opensoundscape.inference.heads import MLPHead
 from opensoundscape.utils import make_clip_df
@@ -33,18 +32,6 @@ _INDEX_NAMES = ["file", "start_time", "end_time"]
 
 def _waveform(audio):
     return np.asarray(audio.samples, dtype=np.float32)
-
-
-def _preprocessor_from_config(config):
-    p = config.get("preprocessor")
-    if p is not None and p.get("format") == "opensoundscape.Preprocessor":
-        return Preprocessor.from_dict(p)
-    if (
-        p is not None and "pipeline" in p
-    ):  # bundles saved with a legacy AudioPreprocessor
-        return from_legacy_dict(p)
-    # bundles saved by the first provisional version stored `frontend` settings
-    return audio_preprocessor(config["sample_duration"], config["sample_rate"])
 
 
 class FrozenBackboneClassifier:
@@ -587,7 +574,7 @@ class FrozenBackboneClassifier:
             classes=config["backbone_classes"],
             class_outputs_key=config["class_outputs_key"],
             embedding_outputs_key=config["embedding_outputs_key"],
-            preprocessor=_preprocessor_from_config(config),
+            preprocessor=Preprocessor.from_dict(config["preprocessor"]),
         )
         if head is not None:
             model.set_head(head, use=config["use_head"])

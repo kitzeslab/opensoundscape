@@ -47,10 +47,13 @@ FORMAT_VERSION = 1
 # ---------------------------------------------------------------------------------------------
 def _parse_clip(clip):
     """-> (file, start, end or None) from a path, (file, start), (file, start, end) or a row of a clip table"""
+    # a bare path means "the whole file, from the beginning"
     if isinstance(clip, (str, Path)):
         return str(clip), 0.0, None
-    if hasattr(clip, "name") and isinstance(clip.name, tuple):  # pandas row
+    # a row of a clip table (a pandas Series) carries (file, start, end) as its index label
+    if hasattr(clip, "name") and isinstance(clip.name, tuple):
         clip = clip.name
+    # tuples are (file,), (file, start) or (file, start, end); missing parts get defaults
     file, *rest = clip
     start = float(rest[0]) if rest and rest[0] is not None else 0.0
     end = float(rest[1]) if len(rest) > 1 and rest[1] is not None else None
@@ -75,7 +78,10 @@ def load_audio(
         resample_type, dtype, out_of_bounds_mode: see `Audio.from_file`
     """
     file, start, end = _parse_clip(clip)
+    # the clip's own end time wins; otherwise load `duration` seconds (or the rest of the file)
     length = duration if end is None else end - start
+    # load only the requested segment, resampled while loading. Metadata parsing is skipped
+    # because it is slow and the preprocessing pipeline never uses it
     return Audio.from_file(
         file,
         sample_rate=sample_rate,
@@ -96,17 +102,22 @@ def trim_to_duration(audio, duration, extend=True, random_start=False, tol=1e-10
         random_start: if True, take a random segment of the audio (data augmentation)
         tol: tolerance in seconds for deciding that audio is long enough
     """
+    # nothing to do if no target length was requested
     if duration is None:
         return audio
     if len(audio.samples) == 0:
         raise ValueError("received zero-length audio")
     if extend:
+        # pad short audio with silence at the end (does nothing if it is long enough)
         audio = audio.extend_to(duration)
     elif audio.duration + tol < duration:
+        # padding not allowed: a short clip is an error
         raise ValueError(
             f"audio is {audio.duration} sec but {duration} sec are required "
             "(use extend=True to extend short clips with silence)"
         )
+    # choose where the kept segment starts: anywhere that leaves `duration` seconds
+    # (random, for augmentation) or at the beginning (deterministic, for prediction)
     start = np.random.uniform() * (audio.duration - duration) if random_start else 0
     return audio.trim(start, start + duration)
 
@@ -114,7 +125,7 @@ def trim_to_duration(audio, duration, extend=True, random_start=False, tol=1e-10
 class Overlay:
     """action: add a randomly chosen background clip to the audio (labels are not changed)
 
-    Use as `Action(Overlay(sources, weight=(0.1, 0.5), prob=0.5), name="overlay", augmentation=True)`.
+    Use as `Action(Overlay(sources, weight=(0.1, 0.8), prob=0.5), name="overlay", augmentation=True)`.
     The partner clip is loaded here, in audio space, and resampled/trimmed/extended to match.
 
     Args:
@@ -124,7 +135,8 @@ class Overlay:
         prob: probability that an overlay is applied to a given clip
     """
 
-    def __init__(self, sources, weight=(0.1, 0.5), prob=0.5):
+    def __init__(self, sources, weight=(0.1, 0.8), prob=0.75):
+        # store clips in a plain, JSON-friendly form: path strings or (file, start, end) tuples
         self.sources = [
             str(s) if isinstance(s, (str, Path)) else tuple(s) for s in sources
         ]
@@ -134,23 +146,32 @@ class Overlay:
         self.prob = prob
 
     def __call__(self, audio):
+        # with probability 1 - prob, leave this clip unchanged
         if np.random.uniform() >= self.prob:
             return audio
+        # draw a random partner clip from the sources
         file, start, end = _parse_clip(
             self.sources[np.random.randint(len(self.sources))]
         )
+        # load the partner at the main audio's sample rate, for at most its duration
         other = load_audio(
-            (file, start, end if end is not None else None),
+            (file, start, end),
             sample_rate=audio.sample_rate,
             duration=audio.duration,
         )
+        # ensure the other clip matches the duration of the main audio
         other = other.extend_to(audio.duration).trim(0, audio.duration)
+        # choose weight for the overlayed audio
         w = self.weight if np.isscalar(self.weight) else np.random.uniform(*self.weight)
+        # generate mixed audio signal via weighted sum
+        # (n guards against a one-sample length difference from resampling)
         n = min(len(audio.samples), len(other.samples))
         mixed = (1 - w) * audio.samples[:n] + w * other.samples[:n]
+        # return new Audio (Audio objects are immutable) with the original dtype and rate
         return Audio(mixed.astype(audio.samples.dtype), audio.sample_rate)
 
     def get_config(self):
+        # the settings needed to re-create this object when a saved preprocessor is loaded
         return dict(sources=self.sources, weight=self.weight, prob=self.prob)
 
     @classmethod
@@ -160,6 +181,7 @@ class Overlay:
 
 def spectrogram_to_tensor(spectrogram, shape=None, channels=1, **kwargs):
     """`Spectrogram.to_image` returning a torch tensor (needs torch)"""
+    # shape is (height, width) of the output image; None keeps the spectrogram's own size
     return spectrogram.to_image(
         shape=None if shape is None else list(shape),
         channels=channels,
@@ -173,8 +195,11 @@ def spectrogram_to_tensor(spectrogram, shape=None, channels=1, **kwargs):
 # ---------------------------------------------------------------------------------------------
 def _resolve(name):
     """function or class from a registered or importable dotted name"""
+    # functions registered for preprocessing (including all Audio/Spectrogram methods)
     if name in ACTION_FN_DICT:
         return ACTION_FN_DICT[name]
+    # otherwise import it: try the longest module path first, then walk the rest as attributes
+    # ("a.b.Class.method" = module a.b, then Class, then method)
     parts = name.split(".")
     for i in range(len(parts) - 1, 0, -1):
         try:
@@ -188,6 +213,8 @@ def _resolve(name):
 
 
 def _is_stateful_object(fn):
+    """True for callable objects (instances with their own settings), False for functions,
+    methods and classes"""
     return not isinstance(fn, (type,)) and not inspect.isroutine(fn)
 
 
@@ -197,12 +224,14 @@ def _default_params(fn):
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return {}, set()
-    params = list(sig.parameters.values())
-    params = params[1:]  # the incoming data (or `self`)
+    # the first argument receives the incoming data (or is `self` of an unbound method)
+    params = list(sig.parameters.values())[1:]
     defaults, required = {}, set()
     for p in params:
+        # *args / **kwargs are not parameters we can record
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             continue
+        # arguments without a default must be provided by the user
         if p.default is p.empty:
             required.add(p.name)
         else:
@@ -233,8 +262,11 @@ class Action:
         self.augmentation = bool(augmentation)
         self.source = bool(source)
         if _is_stateful_object(fn):
+            # a callable object keeps its own settings; params are just extra call arguments
             self.params = dict(params)
         else:
+            # validate the arguments now, so mistakes surface when the action is created
+            # rather than in the middle of processing a dataset
             defaults, required = _default_params(fn)
             unknown = set(params) - set(defaults) - required
             has_var_kw = (
@@ -245,6 +277,7 @@ class Action:
                 if callable(fn)
                 else False
             )
+            # (a function with **kwargs accepts any argument name)
             if unknown and not has_var_kw:
                 raise TypeError(
                     f"{self._fn_label(fn)} has no argument(s) {sorted(unknown)}"
@@ -254,7 +287,9 @@ class Action:
                 raise TypeError(
                     f"{self._fn_label(fn)} requires argument(s) {sorted(missing)}"
                 )
+            # record the defaults too, so the saved preprocessor is self-contained
             self.params = {**defaults, **params}
+        # actions are addressed by name in a Preprocessor
         self.name = name or self._fn_label(fn)
 
     @staticmethod
@@ -262,10 +297,12 @@ class Action:
         return getattr(fn, "__name__", type(fn).__name__)
 
     def __call__(self, x):
+        # the incoming data is the first argument; everything else comes from params
         return self.fn(x, **self.params)
 
     def replace(self, **params):
         """a copy of this action with some parameters changed"""
+        # copy (shallow) rather than modify, so existing preprocessors are never changed
         new = copy.copy(self)
         new.params = {**self.params, **params}
         return new
@@ -281,6 +318,7 @@ class Action:
         fn = self.fn
         d = dict(name=self.name, augmentation=self.augmentation, source=self.source)
         if _is_stateful_object(fn):
+            # objects are stored as their class name plus their settings
             if not hasattr(fn, "get_config"):
                 raise ValueError(
                     f"action {self.name!r}: objects used as actions need get_config() and "
@@ -289,6 +327,7 @@ class Action:
             d["fn"] = _io.build_name(fn)
             d["config"] = fn.get_config()
         else:
+            # functions are stored by importable name, which lambdas and nested functions lack
             name = _io.build_name(fn)
             if "<lambda>" in name or "<locals>" in name:
                 raise ValueError(
@@ -302,6 +341,7 @@ class Action:
     @classmethod
     def from_dict(cls, d):
         fn = _resolve(d["fn"])
+        # a "config" means the action was an object: re-create it from its settings
         if "config" in d:
             fn = fn.from_config(d["config"])
         return cls(
@@ -317,7 +357,9 @@ class Preprocessor:
     """an ordered, immutable list of `Action`s; see the module docstring"""
 
     def __init__(self, actions):
+        # a tuple, so the list of actions cannot be changed after creation
         self.actions = tuple(actions)
+        # names identify actions for replace/insert/remove, so they must be unique
         names = [a.name for a in self.actions]
         dupes = {n for n in names if names.count(n) > 1}
         if dupes:
@@ -338,6 +380,7 @@ class Preprocessor:
         return iter(self.actions)
 
     def __getitem__(self, key):
+        # by name (str) or by position (int / slice)
         if isinstance(key, str):
             try:
                 return self.actions[self.names.index(key)]
@@ -349,6 +392,7 @@ class Preprocessor:
         return "Preprocessor([\n  " + ",\n  ".join(map(repr, self.actions)) + "\n])"
 
     def _param(self, key):
+        """value of the first action parameter called `key` (None if no action has it)"""
         for a in self.actions:
             if key in a.params:
                 return a.params[key]
@@ -379,6 +423,7 @@ class Preprocessor:
             trace: if True, return a dictionary of each action's output instead of the final value
         """
         outputs = {}
+        # Audio input bypasses loading, but still needs the sample rate the loader would produce
         if isinstance(x, Audio):
             for a in self.actions:
                 if a.source:
@@ -387,27 +432,33 @@ class Preprocessor:
                         x = x.resample(
                             sr, resample_type=a.params.get("resample_type") or "soxr_hq"
                         )
+        # run the actions in order; each output is the next action's input
         for a in self.actions:
+            # loading is skipped when the input is already audio
             if a.source and isinstance(x, Audio):
                 continue
             try:
                 x = a(x)
             except Exception as exc:
+                # say which action failed (and on what), keeping the original error as the cause
                 raise PreprocessingError(
                     f"action {a.name!r} failed on input {x if isinstance(x, (str, tuple)) else type(x).__name__}"
                 ) from exc
+            # optionally keep every intermediate value, for debugging
             if trace:
                 outputs[a.name] = x
         return outputs if trace else x
 
     # --- changing (returns new preprocessors)
     def _index(self, name):
+        """position of the action called `name` (KeyError listing the names if missing)"""
         if name not in self.names:
             raise KeyError(f"no action named {name!r}; names: {self.names}")
         return self.names.index(name)
 
     def replace(self, name, **params):
         """a new preprocessor with some parameters of one action changed"""
+        # copy the list, swap in the modified action, and build a new Preprocessor
         i = self._index(name)
         acts = list(self.actions)
         acts[i] = acts[i].replace(**params)
@@ -435,6 +486,7 @@ class Preprocessor:
 
     def without_augmentations(self):
         """the preprocessor for prediction: all augmentation actions removed"""
+        # augmentations are only wanted during training
         return Preprocessor([a for a in self.actions if not a.augmentation])
 
     # --- serialization
@@ -447,6 +499,7 @@ class Preprocessor:
 
     @classmethod
     def from_dict(cls, d):
+        # refuse dictionaries from other formats (e.g. legacy preprocessors, see from_legacy_dict)
         if d.get("format") != FORMAT:
             raise ValueError(f"not a {FORMAT} dictionary (format={d.get('format')!r})")
         return cls([Action.from_dict(a) for a in d["actions"]])
@@ -458,23 +511,27 @@ class Preprocessor:
             import yaml
 
             with open(path, "w") as f:
+                # round-trip through json first so numpy types become plain values yaml can write
                 yaml.dump(
                     json.loads(json.dumps(self.to_dict(), cls=_io.NumpyTypeEncoder)),
                     f,
                     sort_keys=False,
                 )
         else:
+            # the encoder stores numpy dtypes (e.g. float32) as strings
             with open(path, "w") as f:
                 json.dump(self.to_dict(), f, cls=_io.NumpyTypeEncoder, indent=1)
 
     @classmethod
     def load(cls, path):
+        """load a preprocessor saved with `save` (json or yaml, by file extension)"""
         path = str(path)
         with open(path) as f:
             if path.lower().endswith((".yaml", ".yml")):
                 import yaml
 
                 d = yaml.safe_load(f)
+                # restore numpy dtype strings to dtypes, as for json
                 d = json.loads(json.dumps(d), cls=_io.NumpyTypeDecoder)
             else:
                 d = json.load(f, cls=_io.NumpyTypeDecoder)
@@ -493,9 +550,10 @@ def audio_preprocessor(
 ):
     """load a clip, resample, trim/extend to a fixed length, optionally peak-normalize
 
-    Replaces `AudioPreprocessor` and the light inference `AudioFrontend`.
+    Replaces `AudioPreprocessor`.
     """
     actions = [
+        # load the clip; ask for sample_duration seconds when the clip gives no end time
         Action(
             load_audio,
             sample_rate=sample_rate,
@@ -503,8 +561,10 @@ def audio_preprocessor(
             resample_type=resample_type,
             source=True,
         ),
+        # make every clip exactly sample_duration long
         Action(trim_to_duration, duration=sample_duration, extend=extend_short_clips),
     ]
+    # optional last step: scale so the loudest sample has this absolute value
     if peak_level is not None:
         actions.append(Action(Audio.normalize, name="normalize", peak_level=peak_level))
     return Preprocessor(actions)
@@ -520,16 +580,20 @@ def from_legacy_dict(d):
     `Action` of a registered function. Bypassed actions are dropped. Raises NotImplementedError for
     actions that have no equivalent yet (overlay, torch transform lists).
     """
+    # legacy preprocessors keep duration, rate and image size as attributes of the
+    # preprocessor, which the new actions take as their own parameters
     attrs = d["attributes"]
     duration, rate = attrs.get("sample_duration"), attrs.get("sample_rate")
     shape = [attrs.get("height"), attrs.get("width")]
     actions = []
     for name, a in d["pipeline"].items():
+        # a bypassed action never ran, so it is simply left out
         if a.get("bypass"):
             continue
         cls = a["class"].split(".")[-1]
         params = dict(a["params"])
         aug = a.get("is_augmentation", False)
+        # the loader: sample rate and duration now belong to the action
         if cls == "AudioClipLoader":
             params = {
                 k: v
@@ -546,6 +610,7 @@ def from_legacy_dict(d):
                     **params,
                 )
             )
+        # the trimmer: only the parameter names changed
         elif cls == "AudioTrim":
             actions.append(
                 Action(
@@ -558,14 +623,17 @@ def from_legacy_dict(d):
                     tol=params.get("tol", 1e-10),
                 )
             )
+        # spectrogram to image tensor: the output size now comes from the action's `shape`
         elif cls == "SpectrogramToTensor":
             params.pop("return_type", None)
             params["shape"] = shape if any(s is not None for s in shape) else None
             actions.append(Action(spectrogram_to_tensor, name=name, **params))
+        # generic actions call a registered function with the same parameters
         elif cls == "Action":
             actions.append(
                 Action(a["action_fn"], name=name, augmentation=aug, **params)
             )
+        # anything else (overlay, torch transform lists) has no equivalent yet
         else:
             raise NotImplementedError(
                 f"legacy action {name!r} of class {a['class']} cannot be converted yet"

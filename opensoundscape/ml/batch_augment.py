@@ -12,10 +12,12 @@ import numpy as np
 
 
 def _is_torch(a):
+    """True for torch tensors (checked by type name so that torch is never imported here)"""
     return type(a).__module__.startswith("torch")
 
 
 def _maximum(a, b):
+    """elementwise maximum for numpy arrays or torch tensors"""
     if _is_torch(a):
         import torch
 
@@ -25,6 +27,7 @@ def _maximum(a, b):
 
 def _as_like(values, x):
     """float array of `values` shaped to broadcast against `x`, on the same device/dtype for torch"""
+    # one value per sample, with singleton axes for all the other dimensions of x
     values = np.asarray(values, dtype=np.float32).reshape(-1, *([1] * (x.ndim - 1)))
     if _is_torch(x):
         import torch
@@ -43,27 +46,9 @@ def mixup(x, y, alpha=0.4, rng=None):
     """
     rng = np.random.default_rng() if rng is None else rng
     n = len(x)
+    # each sample is paired with a random other sample of the batch
     perm = rng.permutation(n)
+    # mixing weight of each sample (values near 0 or 1 keep one sample dominant)
     lam = _as_like(rng.beta(alpha, alpha, size=n), x)
+    # weighted sum of the features; a sound present in either sample stays labeled present
     return lam * x + (1 - lam) * x[perm], _maximum(y, y[perm])
-
-
-def cutmix(x, y, alpha=1.0, rng=None):
-    """cutmix: paste a random time-frequency box from another sample of the batch
-
-    The box covers a fraction `1 - lam` of the area (`lam ~ Beta(alpha, alpha)`, one per batch).
-    x must be at least 2-dimensional per sample; the last two axes are (frequency, time).
-    Labels of a mixed sample are the OR of the two samples' labels.
-    """
-    rng = np.random.default_rng() if rng is None else rng
-    n = len(x)
-    perm = rng.permutation(n)
-    h, w = x.shape[-2:]
-    lam = rng.beta(alpha, alpha)
-    ch, cw = int(round(h * np.sqrt(1 - lam))), int(round(w * np.sqrt(1 - lam)))
-    top, left = rng.integers(0, h - ch + 1), rng.integers(0, w - cw + 1)
-    out = x.clone() if _is_torch(x) else x.copy()
-    out[..., top : top + ch, left : left + cw] = x[perm][
-        ..., top : top + ch, left : left + cw
-    ]
-    return out, _maximum(y, y[perm])
