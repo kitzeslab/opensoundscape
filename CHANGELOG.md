@@ -63,6 +63,8 @@ complete notes and lists of merged pull requests.
 
 ### Added
 
+- `AudioPreprocessor` takes `resample_type` and `peak_level`, and has `waveform(path, start_time, duration)` and `process_audio(audio)` returning float32 arrays; `opensoundscape.preprocess` (actions, `AudioPreprocessor`, `SpectrogramPreprocessor`) can be imported without torch. The torch-dependent actions live in a private module and remain available as `opensoundscape.preprocess.actions.X`.
+
 - `opensoundscape.integrations.raven` and `.crowsetta`: Raven selection-table and crowsetta I/O as functions on DataFrames (advanced API). `BoxedAnnotations.from_raven_files`, `to_raven_files`, `from_crowsetta`, `to_crowsetta` call them and behave as before.
 
 - New provisional namespace `opensoundscape.data` with array-based containers `Clips` (the successor of `clip_df`), `Scores`, `Features` and `Events` (annotations and detections), which convert to and from

@@ -28,9 +28,9 @@ from pathlib import Path
 import numpy as np
 
 from opensoundscape import ONNXModel
+from opensoundscape.preprocess.preprocessors import AudioPreprocessor
 from opensoundscape.inference import (
     FrozenBackboneClassifier,
-    AudioFrontend,
     Backbone,
     CallableBackbone,
     LiteRTModel,
@@ -147,8 +147,11 @@ class Perch2LiteRT(LiteRTModel):
             num_threads=num_tflite_threads,
             max_batch_size=None,  # the signature accepts any batch size
             # preprocessing used by Perch: polyphase resampling, peak-normalize to 0.25
-            frontend=AudioFrontend(
-                32000, 5, resample_type="polyphase", peak_level=0.25
+            preprocessor=AudioPreprocessor(
+                sample_duration=5,
+                sample_rate=32000,
+                resample_type="polyphase",
+                peak_level=0.25,
             ),
         )
 
@@ -171,8 +174,11 @@ class Perch2ONNX(ONNXModel):
             embedding_outputs_key="embedding",
             execution_providers=execution_providers,
             add_channel_dim=False,  # this model takes (batch, samples)
-            frontend=AudioFrontend(
-                32000, 5.0, resample_type="polyphase", peak_level=0.25
+            preprocessor=AudioPreprocessor(
+                sample_duration=5,
+                sample_rate=32000,
+                resample_type="polyphase",
+                peak_level=0.25,
             ),
         )
 
@@ -201,8 +207,11 @@ class PerchV1TF(FrozenBackboneClassifier):
             classes=classes,
             class_outputs_key="label",
             embedding_outputs_key="embedding",
-            frontend=AudioFrontend(
-                32000, 5, resample_type="polyphase", peak_level=0.25
+            preprocessor=AudioPreprocessor(
+                sample_duration=5,
+                sample_rate=32000,
+                resample_type="polyphase",
+                peak_level=0.25,
             ),
         )
         # a CallableBackbone cannot be embedded in a file: save(include_backbone=False) and

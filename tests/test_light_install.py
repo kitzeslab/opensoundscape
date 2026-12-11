@@ -138,7 +138,7 @@ def test_localization_and_signal_processing_without_heavy_packages():
 def test_ml_names_raise_helpful_error_without_ml_dependencies():
     out = run_blocked("""
         import opensoundscape as opso
-        for name in ["CNN", "SpectrogramClassifier", "Action", "SongSpace"]:
+        for name in ["CNN", "SpectrogramClassifier", "SongSpace"]:
             try:
                 getattr(opso, name)
             except ImportError as e:
@@ -149,6 +149,10 @@ def test_ml_names_raise_helpful_error_without_ml_dependencies():
             opso.ml
         except ImportError as e:
             assert "opensoundscape[ml]" in str(e)
+        # the audio-only preprocessing pipeline needs no torch
+        for name in ["Action", "AudioPreprocessor", "SpectrogramPreprocessor"]:
+            getattr(opso, name)
+        assert "torch" not in sys.modules
         print("ok")
         """)
     assert "ok" in out

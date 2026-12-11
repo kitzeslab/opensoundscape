@@ -33,10 +33,3 @@ opensoundscape.inference.heads
    :members:
    :show-inheritance:
 
-opensoundscape.inference.frontend
----------------------------------
-
-.. automodule:: opensoundscape.inference.frontend
-   :members:
-   :show-inheritance:
-

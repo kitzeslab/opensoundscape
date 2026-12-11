@@ -9,14 +9,10 @@ import os
 
 import scipy
 import numpy as np
-import librosa.filters
-import skimage.transform
 from PIL import Image
-import torch
 import matplotlib
 from matplotlib import pyplot as plt
 import matplotlib.colors
-import torch.nn.functional as F
 
 from opensoundscape.audio import Audio
 from opensoundscape.utils import min_max_scale, linear_scale
@@ -614,7 +610,13 @@ class Spectrogram:
             if shape[1] is None:
                 shape[1] = np.shape(array)[1]
 
+        # the legacy image conversion uses torch (and skimage with use_skimage=True)
+        import torch
+        import torch.nn.functional as F
+
         if use_skimage:
+            import skimage.transform
+
             # match legacy behavior of OpenSoundscape <0.11.0
             # skimage is 10-100x slower than torch
             image = skimage.transform.resize(array, (shape[0], shape[1], channels))
@@ -775,6 +777,8 @@ class MelSpectrogram(Spectrogram):
             dB_scale=False,
             scaling=scaling,
         )
+
+        import librosa.filters  # legacy mel scaling needs the `librosa` extra
 
         # choose n_fft to ensure filterbank.size[1]==spectrogram.size[0]
         n_fft = int(linear_spec.spectrogram.shape[0] - 1) * 2

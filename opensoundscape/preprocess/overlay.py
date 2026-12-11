@@ -4,8 +4,6 @@ import random
 import warnings
 import numpy as np
 import pandas as pd
-import torchvision
-import torch
 
 from opensoundscape.audio import Audio
 from opensoundscape.preprocess.actions import (
@@ -15,7 +13,6 @@ from opensoundscape.preprocess.actions import (
 from opensoundscape.sample import AudioSample
 from opensoundscape.preprocess.utils import PreprocessingError
 from opensoundscape.preprocess.actions import register_action_fn
-from opensoundscape.ml.datasets import _ingest_samples_argument
 
 
 @register_action_cls
@@ -73,6 +70,8 @@ class Overlay(BaseAction):
             self.bypass = True
             self.overlay_df = None
         else:
+            from opensoundscape.ml.datasets import _ingest_samples_argument
+
             overlay_df, _ = _ingest_samples_argument(
                 overlay_samples, sample_duration=sample_duration
             )
@@ -316,7 +315,8 @@ def overlay(
                 )
                 weight = random.uniform(weight[0], weight[1])
 
-            if isinstance(sample.data, torch.Tensor):
+            if type(sample.data).__module__.startswith("torch"):  # a torch.Tensor
+                import torchvision
 
                 # the overlay_sample may have a different shape than the original sample
                 # force them into the same shape so we can overlay

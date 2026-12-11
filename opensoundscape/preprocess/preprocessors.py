@@ -6,6 +6,7 @@ import pathlib
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -867,7 +868,10 @@ class PCENPreprocessor(preprocessors.SpectrogramPreprocessor):
 
 @register_preprocessor_cls
 class AudioPreprocessor(BasePreprocessor):
-    """Child of BasePreprocessor that only loads audio and resamples
+    """Child of BasePreprocessor that loads audio, resamples, and trims/extends it to a fixed length
+
+    Needs no torch: besides its place in training pipelines, it prepares waveforms for models
+    that take audio as input (see `waveform()` and `process_audio()`).
 
     Args:
         sample_duration:
@@ -875,22 +879,77 @@ class AudioPreprocessor(BasePreprocessor):
         sample_rate: target sample rate. [default: None] does not resample
         extend_short_clips: if True, clips shorter than sample_duration are extended
             to sample_duration by adding silence.
+        resample_type: resampling method, see `Audio.resample` [default: None uses the
+            default of `Audio.from_file`, "soxr_hq"]
+        peak_level: if not None, each clip is normalized so that its peak absolute value is
+            this (see `Audio.normalize`), e.g. 0.25 for Perch. Adds a "normalize" action.
+
+    Custom steps (functions of Audio -> Audio) can be added with `insert_action`, e.g.
+    `pre.insert_action("bandpass", Action(Audio.bandpass, low_f=500, high_f=10000), after_key="trim_audio")`.
     """
 
-    def __init__(self, sample_duration, sample_rate, extend_short_clips=True):
+    def __init__(
+        self,
+        sample_duration,
+        sample_rate,
+        extend_short_clips=True,
+        resample_type=None,
+        peak_level=None,
+    ):
         super().__init__(sample_duration=sample_duration, sample_rate=sample_rate)
-        self.pipeline = pd.Series(
-            {
-                # load a segment of an audio file into an Audio object
-                # references AudioSample attributes: start_time and duration
-                "load_audio": AudioClipLoader(),
-                # trim samples to correct length
-                # if extend_short_clips=True, extend short clips with silence
-                "trim_audio": AudioTrim(
-                    target_duration=sample_duration, extend=extend_short_clips
-                ),
-            }
+        self.extend_short_clips = extend_short_clips
+        self.resample_type = resample_type
+        self.peak_level = peak_level
+        loader_kwargs = (
+            {} if resample_type is None else dict(resample_type=resample_type)
         )
+        pipeline = {
+            # load a segment of an audio file into an Audio object
+            # references AudioSample attributes: start_time and duration
+            "load_audio": AudioClipLoader(**loader_kwargs),
+            # trim samples to correct length
+            # if extend_short_clips=True, extend short clips with silence
+            "trim_audio": AudioTrim(
+                target_duration=sample_duration, extend=extend_short_clips
+            ),
+        }
+        if peak_level is not None:
+            pipeline["normalize"] = Action(Audio.normalize, peak_level=peak_level)
+        self.pipeline = pd.Series(pipeline, dtype=object)
+
+    def waveform(self, path, start_time=0, duration=None):
+        """load one clip from a file and run the pipeline: returns a 1d float32 array
+
+        Args:
+            path: audio file
+            start_time: offset in seconds of the clip within the file
+            duration: seconds of audio to load [default: `sample_duration`]
+        """
+        duration = self.sample_duration if duration is None else duration
+        sample = self.forward(
+            AudioSample(path, start_time=start_time, duration=duration)
+        )
+        return np.asarray(sample.data.samples, dtype=np.float32)
+
+    def process_audio(self, audio):
+        """run the pipeline on an Audio object (skipping loading): returns a 1d float32 array
+
+        The audio is resampled to `sample_rate` if it differs.
+        """
+        if self.sample_rate is not None and audio.sample_rate != self.sample_rate:
+            audio = audio.resample(
+                self.sample_rate, resample_type=self.resample_type or "soxr_hq"
+            )
+        sample = self._generate_sample(AudioSample(None, 0, self.sample_duration))
+        sample.data = audio
+        try:
+            for action in self.pipeline:
+                if isinstance(action, AudioClipLoader) or action.bypass:
+                    continue
+                action(sample)
+        except Exception as exc:
+            raise PreprocessingError("failed to preprocess Audio object") from exc
+        return np.asarray(sample.data.samples, dtype=np.float32)
 
 
 @register_preprocessor_cls

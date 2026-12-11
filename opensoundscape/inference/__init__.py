@@ -21,7 +21,7 @@ Components:
  - `ONNXBackbone`, `LiteRTBackbone`, `CallableBackbone`, `Backbone`: the frozen model
    (`register_backbone_type` registers custom backbones so models can be saved and loaded)
  - `MLPHead`: numpy classification head (convertible to and from `MLPClassifier`)
- - `AudioFrontend`: loads, resamples, and pads/trims audio clips
+ - audio loading uses `opensoundscape.preprocess.preprocessors.AudioPreprocessor` (needs no torch)
 """
 
 from opensoundscape.inference.backbones import (
@@ -32,7 +32,6 @@ from opensoundscape.inference.backbones import (
     ONNXBackbone,
     register_backbone_type,
 )
-from opensoundscape.inference.frontend import AudioFrontend
 from opensoundscape.inference.heads import MLPHead
 from opensoundscape.inference.model import (
     FrozenBackboneClassifier,
@@ -50,5 +49,4 @@ __all__ = [
     "CallableBackbone",
     "register_backbone_type",
     "MLPHead",
-    "AudioFrontend",
 ]

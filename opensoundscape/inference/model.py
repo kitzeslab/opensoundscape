@@ -17,13 +17,25 @@ from opensoundscape.inference.backbones import (
     LiteRTBackbone,
     ONNXBackbone,
 )
-from opensoundscape.inference.frontend import AudioFrontend
+from opensoundscape.preprocess._io import NumpyTypeDecoder, NumpyTypeEncoder
+from opensoundscape.preprocess.preprocessors import AudioPreprocessor
 from opensoundscape.inference.heads import MLPHead
 from opensoundscape.utils import make_clip_df
 
 BUNDLE_FORMAT = "opensoundscape-frozen-backbone-classifier"
 BUNDLE_VERSION = 1
 _INDEX_NAMES = ["file", "start_time", "end_time"]
+
+
+def _preprocessor_from_config(config):
+    from opensoundscape.preprocess.preprocessors import preprocessor_from_dict
+
+    if "preprocessor" in config:
+        return preprocessor_from_dict(config["preprocessor"])
+    # bundles saved by the first provisional version stored `frontend` settings
+    return AudioPreprocessor(
+        sample_duration=config["sample_duration"], sample_rate=config["sample_rate"]
+    )
 
 
 class FrozenBackboneClassifier:
@@ -50,11 +62,11 @@ class FrozenBackboneClassifier:
         embedding_outputs_key: name of the backbone output with embeddings
         head: optional `MLPHead` (or object with the same interface); used for predict()
             instead of the backbone's class outputs when set
-        frontend: `AudioFrontend` controlling audio loading; by default one is created from
+        preprocessor: `AudioPreprocessor` controlling audio loading; by default one is created from
             sample_rate and sample_duration
 
     Attributes:
-        backbone, frontend, head: the components
+        backbone, preprocessor, head: the components
         use_head: whether `predict` uses the head (True) or the backbone's classes (False)
         classes: names of the outputs of `predict`
 
@@ -80,7 +92,7 @@ class FrozenBackboneClassifier:
         class_outputs_key=None,
         embedding_outputs_key=None,
         head=None,
-        frontend=None,
+        preprocessor=None,
     ):
         self.backbone = backbone
         self.sample_rate = sample_rate
@@ -88,7 +100,9 @@ class FrozenBackboneClassifier:
         self._backbone_classes = None if classes is None else list(classes)
         self.class_outputs_key = class_outputs_key
         self.embedding_outputs_key = embedding_outputs_key
-        self.frontend = frontend or AudioFrontend(sample_rate, sample_duration)
+        self.preprocessor = preprocessor or AudioPreprocessor(
+            sample_duration=sample_duration, sample_rate=sample_rate
+        )
         self._head = None
         self.use_head = False
         if head is not None:
@@ -189,9 +203,9 @@ class FrozenBackboneClassifier:
 
     def _load_clip(self, clip):
         if isinstance(clip, Audio):
-            return self.frontend.process(clip)
+            return self.preprocessor.process_audio(clip)
         file, start, end = clip
-        return self.frontend.load(file, start_time=start, duration=end - start)
+        return self.preprocessor.waveform(file, start_time=start, duration=end - start)
 
     # ------------------------------------------------------------------ inference
     def run(
@@ -486,7 +500,7 @@ class FrozenBackboneClassifier:
             backbone_classes=_jsonable(self._backbone_classes),
             class_outputs_key=self.class_outputs_key,
             embedding_outputs_key=self.embedding_outputs_key,
-            frontend=self.frontend.to_dict(),
+            preprocessor=self.preprocessor.to_dict(),
             use_head=self.use_head,
             head_classes=None if self._head is None else _jsonable(self._head.classes),
             backbone=None,
@@ -500,7 +514,9 @@ class FrozenBackboneClassifier:
                 file="backbone.bin",
             )
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("config.json", json.dumps(config, indent=2))
+            z.writestr(
+                "config.json", json.dumps(config, indent=2, cls=NumpyTypeEncoder)
+            )
             if backbone_bytes is not None:
                 z.writestr("backbone.bin", backbone_bytes)
             if self._head is not None:
@@ -524,7 +540,7 @@ class FrozenBackboneClassifier:
         with archive as z:
             if "config.json" not in z.namelist():
                 raise ValueError(f"{path} is not a saved FrozenBackboneClassifier")
-            config = json.loads(z.read("config.json"))
+            config = json.loads(z.read("config.json"), cls=NumpyTypeDecoder)
             if config.get("format") != BUNDLE_FORMAT:
                 raise ValueError(f"{path} is not a saved FrozenBackboneClassifier")
             if config["format_version"] > BUNDLE_VERSION:
@@ -562,7 +578,7 @@ class FrozenBackboneClassifier:
             classes=config["backbone_classes"],
             class_outputs_key=config["class_outputs_key"],
             embedding_outputs_key=config["embedding_outputs_key"],
-            frontend=AudioFrontend(**config["frontend"]),
+            preprocessor=_preprocessor_from_config(config),
         )
         if head is not None:
             model.set_head(head, use=config["use_head"])
@@ -618,7 +634,7 @@ class ONNXModel(FrozenBackboneClassifier):
             "CPUExecutionProvider")
         add_channel_dim: whether the model expects input shape (batch, 1, samples) [default] or
             (batch, samples)
-        **kwargs: other `FrozenBackboneClassifier` arguments (frontend=...)
+        **kwargs: other `FrozenBackboneClassifier` arguments (preprocessor=...)
     """
 
     def __init__(
@@ -708,7 +724,7 @@ class LiteRTModel(FrozenBackboneClassifier):
         embedding_outputs_key: name of the signature output with embeddings
         num_threads: CPU threads used by the interpreter
         signature, input_name, max_batch_size: see `LiteRTBackbone`
-        **kwargs: other `FrozenBackboneClassifier` arguments (frontend=...)
+        **kwargs: other `FrozenBackboneClassifier` arguments (preprocessor=...)
     """
 
     def __init__(

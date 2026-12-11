@@ -15,9 +15,12 @@ import opensoundscape as opso
 from opensoundscape import Audio, ONNXModel
 import toy_onnx
 from toy_onnx import CLASSES, DUR, N, SR, reference_outputs
+from opensoundscape.audio import Audio
+from opensoundscape.preprocess.actions import Action
+from opensoundscape.preprocess.preprocessors import AudioPreprocessor
+from opensoundscape.preprocess.utils import PreprocessingError
 from opensoundscape.inference import (
     FrozenBackboneClassifier,
-    AudioFrontend,
     CallableBackbone,
     LiteRTBackbone,
     MLPHead,
@@ -47,7 +50,7 @@ def model(onnx_bytes):
 
 
 def expected_waveform(path=WAV):
-    return AudioFrontend(SR, DUR).load(path)
+    return AudioPreprocessor(DUR, SR).waveform(path)
 
 
 # --------------------------------------------------------------------- ONNX basics
@@ -159,30 +162,27 @@ def test_errors_raise_or_nan(model):
 
 def test_frontend_extends_short_clips_and_resamples(model):
     # veryshort.wav is 44.1 kHz and shorter than some requested durations
-    f = AudioFrontend(SR, 3.0)
-    wave = f.load(WAV)
+    f = AudioPreprocessor(3.0, SR)
+    wave = f.waveform(WAV)
     assert wave.shape == (3 * SR,) and wave.dtype == np.float32
     assert np.all(wave[-100:] == 0)  # silence added at the end
-    with pytest.raises(ValueError):
-        AudioFrontend(SR, 3.0, extend_short_clips=False).load(WAV)
-    normed = AudioFrontend(SR, DUR, peak_level=0.25).load(WAV)
+    with pytest.raises(PreprocessingError):
+        AudioPreprocessor(3.0, SR, extend_short_clips=False).waveform(WAV)
+    normed = AudioPreprocessor(DUR, SR, peak_level=0.25).waveform(WAV)
     assert np.isclose(np.abs(normed).max(), 0.25, atol=1e-4)
-    stepped = AudioFrontend(SR, DUR, steps=[lambda a: a.apply_gain(-6)]).load(WAV)
+    pre = AudioPreprocessor(DUR, SR)
+    pre.insert_action("gain", Action(Audio.apply_gain, dB=-6), after_key="trim_audio")
+    stepped = pre.waveform(WAV)
     np.testing.assert_allclose(stepped, expected_waveform() * 10 ** (-6 / 20), rtol=1e-4, atol=1e-6)  # fmt: skip
 
 
-def test_frontend_matches_audio_preprocessor():
-    """the light frontend loads audio like AudioPreprocessor (used by SpectrogramClassifier)"""
-    pytest.importorskip("torch")
-    from opensoundscape.preprocess.preprocessors import AudioPreprocessor
-    from opensoundscape.sample import AudioSample
+def test_preprocessor_roundtrips_and_matches_spectrogram_classifier_loading():
+    """the audio preprocessor serializes with the model and loads audio like the CNN pipeline"""
+    from opensoundscape.preprocess.preprocessors import preprocessor_from_dict
 
-    pre = AudioPreprocessor(sample_duration=DUR, sample_rate=SR)
-    for path in (WAV, WAV2):
-        sample = pre.forward(AudioSample(path, start_time=0, duration=DUR))
-        np.testing.assert_array_equal(
-            sample.data.samples, AudioFrontend(SR, DUR).load(path)
-        )
+    pre = AudioPreprocessor(DUR, SR, resample_type="soxr_vhq", peak_level=0.25)
+    pre2 = preprocessor_from_dict(pre.to_dict())
+    np.testing.assert_array_equal(pre.waveform(WAV), pre2.waveform(WAV))
 
 
 # --------------------------------------------------------------------- heads

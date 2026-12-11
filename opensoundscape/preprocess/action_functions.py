@@ -5,9 +5,6 @@ these can be passed to the Action class (action_fn=...) to create a preprocessin
 
 import random
 
-import librosa
-import torch
-import torchvision
 import numpy as np
 
 from opensoundscape.audio import Audio, mix, concat
@@ -195,6 +192,8 @@ def torch_color_jitter(tensor, brightness=0.3, contrast=0.3, saturation=0.3, hue
     Returns:
         modified tensor
     """
+    import torchvision  # (needs the `ml` extra)
+
     transform = torchvision.transforms.Compose(
         [
             torchvision.transforms.ColorJitter(
@@ -229,6 +228,8 @@ def torch_random_affine(tensor, degrees=0, translate=(0.2, 0.05), fill=0):
     channels = tensor.shape[-3]
     fill = [fill] * channels
 
+    import torchvision
+
     transform = torchvision.transforms.Compose(
         [
             torchvision.transforms.RandomAffine(
@@ -255,6 +256,8 @@ def image_to_tensor(img, greyscale=False):
     else:
         img = img.convert("RGB")
 
+    import torchvision
+
     transform = torchvision.transforms.Compose([torchvision.transforms.ToTensor()])
     return transform(img)
 
@@ -278,6 +281,8 @@ def scale_tensor(tensor, input_mean=0.5, input_std=0.5):
     Returns:
         modified tensor
     """
+    import torchvision
+
     transform = torchvision.transforms.Compose(
         [torchvision.transforms.Normalize(input_mean, input_std)]
     )
@@ -350,12 +355,16 @@ def tensor_add_noise(tensor, std=1):
     Note: be aware that scaling before/after this action will change the
     effect of a fixed stdev Gaussian noise
     """
+    import torch
+
     noise = torch.empty_like(tensor).normal_(mean=0, std=std)
     return tensor + noise
 
 
 @register_action_fn
 def pcen(s, **kwargs):
+    import librosa  # (needs the `librosa` extra)
+
     return s._spawn(power_spectrogram=librosa.pcen(S=s.power_spectrogram, **kwargs))
 
 
