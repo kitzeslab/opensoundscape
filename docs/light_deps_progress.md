@@ -126,6 +126,8 @@ of fixed overhead; scripts used for these numbers were ad hoc (not committed).
 
 ## Next steps
 
+0. Direction beyond this branch: see [v1_architecture.md](v1_architecture.md) (layered 1.0 plan: core data types, model contract, folder package format, integrations as adapters, bridge release for model conversion).
+
 1. Add the core-only CI job (`uv sync --locked --no-dev`, install pytest + crowsetta, run the suite; ML test modules skip).
 2. README and `docs/installation/*.md`: explain `[ml]` and the other extras, Colab note.
 3. Run the notebook CI locally for tutorials that use only the core.
