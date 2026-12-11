@@ -46,7 +46,16 @@ FORMAT_VERSION = 1
 # functions for actions
 # ---------------------------------------------------------------------------------------------
 def _parse_clip(clip):
-    """-> (file, start, end or None) from a path, (file, start), (file, start, end) or a row of a clip table"""
+    """split a clip specification into its parts
+
+    Args:
+        clip: a path (str or Path), a tuple `(file,)`, `(file, start)` or `(file, start, end)`,
+            or a row of a clip table (a pandas Series whose name is `(file, start, end)`)
+
+    Returns:
+        tuple `(file, start, end)`: file is a str, start is a float in seconds (0.0 if not
+        given), end is a float in seconds or None if not given
+    """
     # a path alone means the whole file, starting at 0 seconds
     if isinstance(clip, (str, Path)):
         return str(clip), 0.0, None
@@ -69,7 +78,10 @@ def load_audio(
     dtype=np.float32,
     out_of_bounds_mode="ignore",
 ):
-    """load a clip of an audio file as `Audio`
+    """load a clip of an audio file as an `Audio` object
+
+    Returns:
+        Audio object containing the clip, resampled to `sample_rate` if given
 
     Args:
         clip: a path, `(file, start)`, or `(file, start, end)`. The clip's length is `end - start`
@@ -100,9 +112,14 @@ def trim_to_duration(audio, duration, extend=True, random_start=False, tol=1e-10
     """trim audio to `duration` seconds, from the start or a random position
 
     Args:
+        audio: an Audio object
+        duration: length in seconds of the output audio (None returns the audio unchanged)
         extend: if True, shorter audio is extended with silence; if False it raises a ValueError
         random_start: if True, take a random segment of the audio (data augmentation)
         tol: tolerance in seconds for deciding that audio is long enough
+
+    Returns:
+        Audio object of length `duration`
     """
     # no target length requested: return the audio unchanged
     if duration is None:
@@ -149,6 +166,15 @@ class Overlay:
         self.prob = prob
 
     def __call__(self, audio):
+        """mix a random background clip into `audio`
+
+        Args:
+            audio: an Audio object
+
+        Returns:
+            a new Audio object with the same duration and sample rate (the input audio itself if
+            no overlay was applied, which happens with probability `1 - prob`)
+        """
         # only overlay with probability `prob`; otherwise return the audio unchanged
         if np.random.uniform() >= self.prob:
             return audio
@@ -174,16 +200,28 @@ class Overlay:
         return Audio(mixed.astype(audio.samples.dtype), audio.sample_rate)
 
     def get_config(self):
+        """the settings of this object as a JSON-friendly dict (saved with a preprocessor)"""
         # settings saved with a preprocessor, from which from_config re-creates this object
         return dict(sources=self.sources, weight=self.weight, prob=self.prob)
 
     @classmethod
     def from_config(cls, config):
+        """re-create an Overlay from the dict returned by `get_config()`"""
         return cls(**config)
 
 
 def spectrogram_to_tensor(spectrogram, shape=None, channels=1, **kwargs):
-    """`Spectrogram.to_image` returning a torch tensor (needs torch)"""
+    """convert a Spectrogram to an image as a torch tensor (needs torch)
+
+    Args:
+        spectrogram: a Spectrogram object
+        shape: `(height, width)` of the output image; None keeps the spectrogram's own size
+        channels: number of image channels (the spectrogram is copied across channels)
+        **kwargs: other arguments of `Spectrogram.to_image` (e.g. `invert`, `range`)
+
+    Returns:
+        torch.Tensor of shape (channels, height, width)
+    """
     # convert to a tensor image of size shape=(height, width); None keeps the spectrogram's size
     return spectrogram.to_image(
         shape=None if shape is None else list(shape),
@@ -197,7 +235,15 @@ def spectrogram_to_tensor(spectrogram, shape=None, channels=1, **kwargs):
 # names <-> functions
 # ---------------------------------------------------------------------------------------------
 def _resolve(name):
-    """function or class from a registered or importable dotted name"""
+    """find a function or class from its dotted name
+
+    Args:
+        name: a name registered in `ACTION_FN_DICT`, or an importable dotted path such as
+            "opensoundscape.audio.Audio.normalize"
+
+    Returns:
+        the function, method or class (ValueError if it cannot be found)
+    """
     # first check the registry of built-in actions (including all Audio/Spectrogram methods)
     if name in ACTION_FN_DICT:
         return ACTION_FN_DICT[name]
@@ -216,13 +262,27 @@ def _resolve(name):
 
 
 def _is_stateful_object(fn):
-    """True for callable objects (instances with their own settings), False for functions,
-    methods and classes"""
+    """whether `fn` is a callable object that carries its own settings
+
+    Returns:
+        True for instances of classes with a `__call__` method (such as `Overlay`);
+        False for functions, methods and classes
+    """
     return not isinstance(fn, (type,)) and not inspect.isroutine(fn)
 
 
 def _default_params(fn):
-    """defaults of all arguments after the first (the first is the incoming data)"""
+    """read the arguments of an action function (other than the first, which is the data)
+
+    Args:
+        fn: the function or method of an action
+
+    Returns:
+        tuple `(defaults, required)`: `defaults` is a dict of {argument name: default value} for
+        arguments that have a default, and `required` is a set of the names of arguments
+        without one. `*args` and `**kwargs` are ignored. Both are empty if the signature of
+        `fn` cannot be read.
+    """
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
@@ -305,6 +365,7 @@ class Action:
         return getattr(fn, "__name__", type(fn).__name__)
 
     def __call__(self, x):
+        """apply this action's function to `x` and return the result"""
         # run fn on the incoming data, with the stored parameters as keyword arguments
         return self.fn(x, **self.params)
 
@@ -328,6 +389,16 @@ class Action:
 
     # --- serialization
     def to_dict(self):
+        """describe this action as a JSON-friendly dict, from which `from_dict` re-creates it
+
+        Returns:
+            dict with keys name, augmentation, source, fn (the importable name of the function
+            or class), params, and config (only for callable objects)
+
+        Raises:
+            ValueError if the function is a lambda or locally defined, or an object lacks
+            `get_config()`
+        """
         fn = self.fn
         d = dict(name=self.name, augmentation=self.augmentation, source=self.source)
         if _is_stateful_object(fn):
@@ -356,6 +427,7 @@ class Action:
 
     @classmethod
     def from_dict(cls, d):
+        """re-create an Action from the dict returned by `to_dict()`"""
         fn = _resolve(d["fn"])
         # if the action was saved from a callable object, re-create the object from its
         # saved settings; otherwise fn is the function itself
@@ -389,6 +461,7 @@ class Preprocessor:
     # --- list-like access
     @property
     def names(self):
+        """list of the action names, in order"""
         return [a.name for a in self.actions]
 
     def __len__(self):
@@ -410,7 +483,7 @@ class Preprocessor:
         return "Preprocessor([\n  " + ",\n  ".join(map(repr, self.actions)) + "\n])"
 
     def _param(self, key):
-        """value of the first action parameter called `key` (None if no action has it)"""
+        """value of the first action parameter called `key`, or None if no action has one"""
         for a in self.actions:
             if key in a.params:
                 return a.params[key]
@@ -418,12 +491,14 @@ class Preprocessor:
 
     @property
     def sample_rate(self):
-        """sample rate of the first action with a `sample_rate` parameter (None if none)"""
+        """target sample rate (Hz), from the first action that has a `sample_rate` parameter;
+        None if there is none"""
         return self._param("sample_rate")
 
     @property
     def sample_duration(self):
-        """`duration` of the action named "trim_to_duration" (None if not present)"""
+        """length in seconds of the output audio, from the action named "trim_to_duration";
+        None if there is no such action"""
         return (
             self["trim_to_duration"].params["duration"]
             if "trim_to_duration" in self.names
@@ -439,6 +514,12 @@ class Preprocessor:
                 `Audio` (then `source` actions are skipped, and the audio is resampled to the
                 preprocessor's `sample_rate` if it differs)
             trace: if True, return a dictionary of each action's output instead of the final value
+
+        Returns:
+            the output of the last action; or, if `trace=True`, a dict {action name: output}
+
+        Raises:
+            PreprocessingError if any action fails (the original error is the `__cause__`)
         """
         outputs = {}
         # if the input is already Audio, resample it to the rate that the loading action
@@ -471,13 +552,21 @@ class Preprocessor:
 
     # --- changing (returns new preprocessors)
     def _index(self, name):
-        """position of the action called `name` (KeyError listing the names if missing)"""
+        """position (int) of the action called `name`; raises KeyError listing the valid names"""
         if name not in self.names:
             raise KeyError(f"no action named {name!r}; names: {self.names}")
         return self.names.index(name)
 
     def replace(self, name, **params):
-        """a new preprocessor with some parameters of one action changed"""
+        """a new Preprocessor in which some parameters of one action are changed
+
+        Args:
+            name: name of the action to modify
+            **params: new values of the action's parameters
+
+        Returns:
+            new Preprocessor (this one is not modified)
+        """
         # new Preprocessor in which the named action has updated parameters
         i = self._index(name)
         acts = list(self.actions)
@@ -485,32 +574,44 @@ class Preprocessor:
         return Preprocessor(acts)
 
     def replace_action(self, name, action):
+        """a new Preprocessor with the action called `name` replaced by another `Action`"""
         acts = list(self.actions)
         acts[self._index(name)] = action
         return Preprocessor(acts)
 
     def insert_after(self, name, action):
+        """a new Preprocessor with `action` inserted right after the action called `name`"""
         acts = list(self.actions)
         acts.insert(self._index(name) + 1, action)
         return Preprocessor(acts)
 
     def insert_before(self, name, action):
+        """a new Preprocessor with `action` inserted right before the action called `name`"""
         acts = list(self.actions)
         acts.insert(self._index(name), action)
         return Preprocessor(acts)
 
     def remove(self, name):
+        """a new Preprocessor without the action called `name`"""
         acts = list(self.actions)
         del acts[self._index(name)]
         return Preprocessor(acts)
 
     def without_augmentations(self):
-        """the preprocessor for prediction: all augmentation actions removed"""
+        """a new Preprocessor without the actions flagged `augmentation=True`
+
+        Use it for prediction and validation, where data should not be augmented.
+        """
         # keep only the actions that are not flagged as augmentations
         return Preprocessor([a for a in self.actions if not a.augmentation])
 
     # --- serialization
     def to_dict(self):
+        """describe this preprocessor as a JSON-friendly dict, from which `from_dict` re-creates it
+
+        Raises:
+            ValueError if an action cannot be saved (lambda or locally defined function)
+        """
         return dict(
             format=FORMAT,
             version=FORMAT_VERSION,
@@ -519,6 +620,7 @@ class Preprocessor:
 
     @classmethod
     def from_dict(cls, d):
+        """re-create a Preprocessor from the dict returned by `to_dict()`"""
         # raise an error for dictionaries that are not saved Preprocessors
         # (legacy 0.13 preprocessors are converted with from_legacy_dict instead)
         if d.get("format") != FORMAT:
@@ -526,7 +628,11 @@ class Preprocessor:
         return cls([Action.from_dict(a) for a in d["actions"]])
 
     def save(self, path):
-        """save as json (or yaml, if the path ends in .yaml)"""
+        """save this preprocessor to a file
+
+        Args:
+            path: file path; the format is yaml if it ends in .yaml or .yml, otherwise json
+        """
         path = str(path)
         if path.lower().endswith((".yaml", ".yml")):
             import yaml
@@ -545,7 +651,14 @@ class Preprocessor:
 
     @classmethod
     def load(cls, path):
-        """load a preprocessor saved with `save` (json or yaml, by file extension)"""
+        """load a preprocessor from a file written by `save`
+
+        Args:
+            path: file path (.json, or .yaml/.yml)
+
+        Returns:
+            Preprocessor
+        """
         path = str(path)
         with open(path) as f:
             if path.lower().endswith((".yaml", ".yml")):
@@ -569,9 +682,21 @@ def audio_preprocessor(
     resample_type="soxr_hq",
     peak_level=None,
 ):
-    """load a clip, resample, trim/extend to a fixed length, optionally peak-normalize
+    """create a Preprocessor that loads a clip as fixed-length audio
 
-    Replaces `AudioPreprocessor`.
+    The actions are: load and resample, trim or extend to `sample_duration`, and optionally
+    peak-normalize. Replaces `AudioPreprocessor`.
+
+    Args:
+        sample_duration: length in seconds of the output audio
+        sample_rate: sample rate (Hz) to resample to; None keeps the file's rate
+        extend_short_clips: if True, shorter clips are extended with silence; if False they
+            raise an error
+        resample_type: resampling method, see `Audio.resample`
+        peak_level: if not None, scale the audio so its largest absolute sample is this value
+
+    Returns:
+        Preprocessor with actions "load_audio", "trim_to_duration" (and "normalize")
     """
     actions = [
         # load the clip (sample_duration seconds, unless the clip has its own end time)
@@ -595,11 +720,20 @@ def audio_preprocessor(
 # converting saved legacy preprocessors
 # ---------------------------------------------------------------------------------------------
 def from_legacy_dict(d):
-    """a `Preprocessor` from the dictionary of a legacy preprocessor (`BasePreprocessor.to_dict()`)
+    """convert a preprocessor saved by opensoundscape 0.13 into a `Preprocessor`
 
-    Supports the built-in actions of `AudioPreprocessor`/`SpectrogramPreprocessor` and any
-    `Action` of a registered function. Bypassed actions are dropped. Raises NotImplementedError for
-    actions that have no equivalent yet (overlay, torch transform lists).
+    Supports the built-in actions of `AudioPreprocessor` and `SpectrogramPreprocessor`, and any
+    legacy `Action` that calls a registered function. Bypassed actions are dropped.
+
+    Args:
+        d: dict created by the legacy `BasePreprocessor.to_dict()` (e.g. loaded from the
+            json file written by its `save_json`)
+
+    Returns:
+        the equivalent `Preprocessor`
+
+    Raises:
+        NotImplementedError for actions that have no equivalent yet (overlay, torch transform lists)
     """
     # legacy preprocessors store duration, sample rate and image size on the preprocessor;
     # here they are passed to the actions that need them
