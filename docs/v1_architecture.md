@@ -51,7 +51,7 @@ opensoundscape/
   data/        # core containers and formats (5): Clips, Scores, Features, Events, annotations/labels
   preprocess/  # audio-level pipeline in core numpy (Audio -> Audio -> array); no torch here
   models/      # the contract (6), package format (7), shared run loop, frozen backends (ONNX, TFLite, callable), heads
-  ml/          # torch only: networks, trainable model class, trainer, losses, metrics, samplers, tensor-level preprocessing
+  ml/          # torch only: networks, trainable model class, training runs, losses, metrics, samplers, tensor-level preprocessing
   detectors/   # DSP detectors that output Events (RIBBIT, cwt peaks, accel-sequence finders)
   localization/
   visualization/
@@ -96,11 +96,13 @@ All are structure-of-arrays (numpy columns + small metadata), immutable by conve
 | Type | Contents | Used for |
 |---|---|---|
 | `Clips` | `file_id` int32 array, `start`, `end` float arrays, `files` (list of paths) | the successor of v0.13's `clip_df`: which time spans of which files were processed; the index of everything below |
-| `Scores` / `Features` | `Clips` + 2d float32 array + column names | clip classification outputs; features (deep embeddings, or hand-crafted / non-deep-learning features) |
-| `FrameScores` | `Clips` + (n, frames, classes) + frame hop | sound event detection outputs; `to_events()` by thresholding/peak picking |
+| `Scores` | `Clips` + float array `(n_clips, classes)`, or `(n_clips, frames, classes)` for frame-level outputs, + class names and axis names | clip or frame classification outputs; frame-level scores convert to `Events` (`to_events()`: thresholding / peak picking) |
+| `Features` | `Clips` + float array `(n_clips, *shape)` + axis names | any per-clip array: deep embeddings `(n, 1536)`, spatial embeddings `(n, 16, 4, 1536)`, spectrograms `(n, 500, 128)`, or hand-crafted (non-deep-learning) features. 2-d features convert to a DataFrame; higher-dimensional ones to numpy |
 | `Events` | `file_id`, `start`, `end`, `low_f`, `high_f`, `label`, optional `score` + `files` | annotations **and** detections (the same type: ground truth has no score); bounding boxes; RIBBIT/DSP detector output |
 | `Waveforms` | (n, sources, samples) or list of `Audio`, source names | separation outputs |
-| `Taxonomic` | dict of level -> `Scores` + a hierarchy description | taxonomic classifiers |
+
+There is deliberately no special type for taxonomic or other composite outputs: a model that produces several things returns them in a dictionary of named outputs
+(for Perch v2: `{"label": Scores, "embedding": Features, "spatial_embedding": Features, "spectrogram": Features}`; for a taxonomic model: one `Scores` per level).
 
 `BoxedAnnotations` becomes the user-facing manipulation class around `Events` (overlap, clip labeling, merging, subsetting), reimplemented on arrays; `CategoricalLabels` stays as the
 class-index representation. The current pandas-based API is kept as a conversion at the edge (`Events.from_pandas`, `to_pandas`).
@@ -110,12 +112,12 @@ Arrow vs polars for the optional edge is deferred; the edge-conversion design ma
 
 ## 6. Model contract
 
-A model maps audio to **named outputs of declared kinds**. `predict` and `embed` are conveniences for models with clip-level outputs.
+A model maps audio to **a dictionary of named outputs, each of a declared kind**. Any number of outputs is allowed (this is the general pattern for models that produce several things at once). `predict` and `embed` are conveniences for models with clip-level scores or features.
 
 ```python
 class Model(Protocol):
     info: ModelInfo      # sample_rate, window_duration (None for variable length), outputs: {name: OutputSpec(kind, columns, ...)}
-    def run(self, audio, outputs=None, **loading_kwargs) -> dict[str, Scores | Features | FrameScores | Events | Waveforms | ...]
+    def run(self, audio, outputs=None, **loading_kwargs) -> dict[str, Scores | Features | Events | Waveforms | ...]
     # only for models that output clip scores / features:
     def predict(self, audio, **kw) -> Scores
     def embed(self, audio, **kw) -> Features
@@ -124,13 +126,17 @@ class Model(Protocol):
 - **Input:** audio sources (file paths, `Clips`, `Audio` objects). One shared loop (clips -> batches -> forward -> assemble, NaN rows on load errors) implements `run` once;
   a torch model adds DataLoader workers/GPU on top, frozen models use threads. This replaces both `SpectrogramClassifier.predict` and `FrozenBackboneClassifier.run`.
 - **Kinds** are an open enum; adding one means adding a container and a `to_pandas`. Validation set for the contract (each must be expressible before it is frozen):
-  CNN clip classifier (torch); Perch (scores, embeddings, spatial embeddings, spectrogram); YAMNet (frame scores); MixIT (waveforms); HawkEars ensemble (scores);
+  CNN clip classifier (torch); Perch v2 (scores, embeddings, spatial embeddings and spectrogram in one dictionary); YAMNet (frame scores); MixIT (waveforms); HawkEars ensemble (scores);
   a hypothetical SED model (frame scores -> events); RIBBIT / cwt peak detectors (events, no weights).
 - **Out of scope:** models that do not take audio (e.g. BirdNET geo-model): plain classes outside the contract.
 - **Heads and backbones.** A model = *backbone* (maps audio windows to embeddings/outputs; frozen or trainable) + zero or more named *heads* (embeddings -> class logits).
   Frozen models (ONNX/TFLite/TF/callable) have non-trainable backbones; torch CNNs have a trainable one; "freeze the feature extractor" is the same concept with a flag.
   Heads share one implementation (torch to train, evaluated with numpy when the model is frozen), replacing `MLPClassifier` / `MLPHead` duplication.
   This is a hypothesis to validate in M3/M4 against `CNN.change_classes` / `freeze_feature_extractor`.
+- **Training:** one verb, `run = model.train(train_data, val_data, steps=..., callbacks=[...])`. It returns a `TrainingRun` that owns the optimizer, scheduler, step counter, metrics, callback state
+  and history; only the resulting weights are written back to the model, so nothing training-related is stored on or saved with the model. `steps=0` sets everything up without training, so
+  `run = model.train(train_data, val_data, steps=0)` followed by `run.train(steps=500)` gives resume and custom loops with no second API. For a frozen model, `train` fits a head
+  (needs torch; the trained head is then evaluated with numpy); for a torch model it trains the head, or the whole network if the feature extractor is not frozen (`train_backbone=False` to freeze it).
 - **Preprocessing** belongs to the model's `info`: audio-level steps (load, resample, trim, normalize) in the core numpy pipeline, tensor-level steps (spectrogram,
   augmentation) in `ml`. `AudioFrontend` and `AudioPreprocessor`'s audio part become the same object.
 
@@ -142,7 +148,8 @@ The folder is a project built on a backbone, and may hold several heads.
 my_project/
   model.json                 # schema_version, opensoundscape_version, model class, window/sample-rate info,
                              #   backbone: {file, kind, sha256, size}, frontend (preprocessing) spec, active_head, outputs spec
-  backbone/backbone.onnx     # or .tflite, or weights.safetensors + architecture spec for torch models
+  backbone/                  # the frozen model's own file(s), original names kept, e.g. perch_v2.onnx, BirdNET_GLOBAL_6K_V2.4_Model_FP16.tflite,
+                             #   saved_model/ (a TensorFlow SavedModel is a directory), or weights.safetensors for a torch feature extractor
   heads/
     warblers_v1/head.json    # classes, architecture (layer sizes), embedding key it reads, created, training summary (n samples, metrics)
     warblers_v1/weights.safetensors
@@ -161,11 +168,19 @@ my_project/
 - `load(path)` accepts a folder, or a bare third-party model file with explicit arguments. `pack`/`unpack` helpers make a tar/zip for sharing. Integrity: sizes and sha256 of listed files are checked on load.
 - Large backbones are memory-mapped from disk (the `.opso` zip of the spike reads them into memory: replaced).
 
+### What goes in `backbone/`
+
+The file(s) that make up the feature extractor, in whatever format the model comes in, with their original names: a `.tflite` or `.onnx` file for BirdNET/Perch, a SavedModel
+directory for TensorFlow, or `weights.safetensors` for a torch network. `model.json` lists them with sizes and hashes. A safetensors file holds only numbers, so a torch backbone also
+needs its **architecture spec** in `model.json` (a registered architecture name plus keyword arguments, e.g. `{"name": "resnet18", "kwargs": {...}}`); custom networks must be registered
+(`register_architecture`) in the code that loads them, since pickled classes are not used. For a trained CNN the feature-extractor weights go in `backbone/` and the classifier layer
+is a head in `heads/`, so several heads can share one trained feature extractor.
+
 ## 8. Integrations
 
 One module per package under `integrations/`, each importing the core lazily, each an optional extra, each with its own tests that skip when the package is absent.
 Contract with the core: adapters consume and produce core types (`Events`, `Scores`, `Features`, the model contract) and never require changes to core classes.
-Training hooks (wandb logging, Lightning, early stopping, schedulers) are trainer callbacks; the trainer is a separate object from the model.
+Training hooks (wandb logging, Lightning, early stopping, schedulers) are callbacks passed to `model.train(...)`. Training state (optimizer, scheduler, step counter, metrics, callbacks) lives in the `TrainingRun` object that `train` returns, not on the model (see 6).
 CI runs the core without any adapter's package installed (the core-only job exists since the lightweight-dependency work).
 
 ## 9. Migration and compatibility
@@ -185,7 +200,7 @@ CI runs the core without any adapter's package installed (the core-only job exis
 | M1 | Containers (5) and conventions; array-based `BoxedAnnotations` internals (fixes the quadratic `labels_on_index`); benchmarks for hoplite-scale tables | clip labeling of 100k clips < 1 s; pandas round-trip tests; decision on pandas as core dependency |
 | M2 | Preprocessing split: audio pipeline core, tensor part in `ml`; fold `AudioFrontend` | `AudioFrontend` removed; bit-equality tests vs the old `AudioPreprocessor` retained |
 | M3 | Model contract, package format, shared run loop, frozen backends and heads moved to `models/` (fold the spike) | zoo-style examples pass on real files; round-trip of packages with several heads; metadata-rule tests |
-| M4 | Torch backend on the contract: `SpectrogramClassifier` decomposed into model + trainer; heads shared; CAM/eval as helpers | parity of training and prediction on fixtures (loss curves within tolerance, predictions equal) |
+| M4 | Torch backend on the contract: `SpectrogramClassifier` decomposed into model + `TrainingRun`; heads shared; CAM/eval as helpers | parity of training and prediction on fixtures (loss curves within tolerance, predictions equal) |
 | M5 | Integrations moved out (wandb, Lightning, crowsetta, raven, hoplite, grad-cam, hf) | core imports none of them; adapter tests |
 | M6 | `Events`-based detectors (RIBBIT, cwt, accel-sequences); localization consumes `Events` where natural | detector outputs round-trip through `Events` |
 | M7 | Bridge release 0.14 with `export_v1`; zoo migration; docs and tutorials rewritten | all compat fixtures export and match; zoo CI green against rc |
@@ -209,24 +224,22 @@ with a generous regression threshold. (Wall-clock import time is too noisy to ga
 | Container choice (arrays vs pandas vs Arrow) turns out wrong | edge-conversion design; M1 gate with benchmarks at target scale |
 | Tutorials and docs rewrite cost | notebooks migrated per milestone, CI notebook job in core-only and ml variants |
 
-## 13. Open questions
+## 13. Decisions and open questions
 
-Resolved: container and package names (see decisions table); safetensors for weights.
+Decided: container and package names; safetensors; `Audio` keeps its current API (the most-used part of the library; methods return new objects, so chaining works);
+no special type for taxonomic outputs (a dictionary of several outputs is the general pattern); no explicit transformer support (torch models accept any registered `torch.nn.Module`,
+as `cnn_architectures` already allows); one training verb `model.train(...)` returning a `TrainingRun` (`steps=0` to set up without training).
 
-1. **Where training state lives (needs your decision).** Today the optimizer, scheduler, epoch counter, best score and metric objects are stored on the model object, which is why the zoo has to call private
-   hooks like `_init_torch_metrics()`. I propose keeping `model.train(...)` as the one user-facing verb (parallel to `predict`/`embed`) but having each call create a short-lived run object that owns that state and writes
-   only the new weights back to the model; a documented `model.start_training(...)` would exist for resume and custom loops. The alternative is to keep everything on the model class with the rule that nothing training-related is saved.
-2. **Does `Audio` stay as it is?** `Audio` is a class with about 40 methods (`trim`, `bandpass`, `resample`, `normalize`, `save`, ...) that return new objects, so chained calls like `audio.trim(0, 5).bandpass(500, 8000)` work.
-   I recommend keeping it: it is the best-known part of the API, it is already immutable by convention, and its methods are thin wrappers over `_dsp` and `signal_processing`. Only the metadata parsing (aru-metadata-parser) and I/O options would be reviewed.
-3. **Taxonomic outputs.** Some models score several levels at once (order, family, genus, species), and the hierarchy relates them. I recommend starting simply: a dict of level -> `Scores`, plus a plain mapping of each class to its parent class,
-   and only adding a richer taxonomy object when a second model needs it.
-4. **Localization data types.** `SpatialEvent` and `PositionEstimate` describe one sound detected on several recorders and its estimated position. I recommend leaving them as separate classes for rc0 but making their inputs and outputs `Events`
-   (detections in, positioned detections out); merging them into `Events` columns (x, y, z) can be revisited once the rest has settled.
-5. **Python and pandas floors.** Python 3.10 reached end of life in October 2026, so I suggest requiring 3.11 or newer in 1.0. Pandas 3 is what new installs will get, so the annotation code must support pandas 2 and 3 before rc0
-   (the current `pandas<3` cap is temporary and five annotation tests fail on pandas 3 today).
-6. **Transformers.** I recommend a torch architecture registry that accepts any `torch.nn.Module` with documented input and output shapes (waveform or spectrogram in, features and logits out), so people can plug in transformer models themselves.
-   A Hugging Face adapter would wait until one pretrained audio transformer has been run through the model contract as a test, and Hugging Face would not become a dependency.
-7. **Package-folder file names.** `model.json`, `backbone/`, `heads/<name>/head.json`, and `assets/` are placeholders; I would finalize them in M3 together with the loading code, since they are cheap to change until then.
+**Dependency floors (decided: raise freely).** Python 3.11 or newer (3.10 reached end of life in October 2026; 3.11 to 3.13 now, 3.14 when torch and the other dependencies support it),
+numpy 2, scipy 1.15 or newer, and pandas 2 and 3 supported (the `pandas<3` cap is lifted in M1 when the annotation code is rewritten on arrays).
+
+Open:
+
+1. **Unit of `train`: steps or epochs?** `CNN.train` uses epochs today, and head training (`MLPClassifier.fit`) uses steps. One unit should apply to all models; I lean toward `steps` with helpers to
+   convert from epochs, since a step is well defined for every model, while an epoch depends on dataset size.
+2. **Localization boundary (not needed before M6).** The localization code keeps its own classes. The only question is what you pass in and get out at its boundary: today, tables built for it;
+   later, possibly `Events` (detections of the same sound on several recorders in; positioned detections out). No change to the localization algorithms either way.
+3. **Package-folder file names** (`model.json`, `backbone/`, `heads/<name>/head.json`, `assets/`) are placeholders, to finalize in M3 with the loading code.
 
 ## 14. What is kept from the current branch
 
