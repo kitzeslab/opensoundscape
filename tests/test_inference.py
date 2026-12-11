@@ -424,3 +424,17 @@ def test_register_backbone_type_requires_type_name():
 
     with pytest.raises(ValueError, match="type_name"):
         register_backbone_type(NoName)
+
+
+def test_custom_preprocessor_is_saved_with_the_model(onnx_bytes, tmp_path):
+    from opensoundscape.preprocess.pipeline import audio_preprocessor
+
+    pre = audio_preprocessor(DUR, SR, peak_level=0.25)
+    m = ONNXModel(onnx_bytes, preprocessor=pre)
+    ref = m.embed([WAV])
+    default = ONNXModel(onnx_bytes).embed([WAV])
+    assert not np.allclose(ref, default)  # the preprocessor matters
+    m.save(tmp_path / "m.opso")
+    loaded = ONNXModel.load(tmp_path / "m.opso")
+    assert loaded.preprocessor.names == pre.names
+    np.testing.assert_allclose(loaded.embed([WAV]), ref, rtol=1e-6)

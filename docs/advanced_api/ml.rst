@@ -109,3 +109,9 @@ opensoundscape.vector_database
 .. automodule:: opensoundscape.vector_database
    :members:
    :show-inheritance:
+
+opensoundscape.ml.batch_augment
+-------------------------------
+
+.. automodule:: opensoundscape.ml.batch_augment
+   :members:

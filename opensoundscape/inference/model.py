@@ -18,7 +18,11 @@ from opensoundscape.inference.backbones import (
     ONNXBackbone,
 )
 from opensoundscape.preprocess._io import NumpyTypeDecoder, NumpyTypeEncoder
-from opensoundscape.preprocess.preprocessors import AudioPreprocessor
+from opensoundscape.preprocess.pipeline import (
+    Preprocessor,
+    audio_preprocessor,
+    from_legacy_dict,
+)
 from opensoundscape.inference.heads import MLPHead
 from opensoundscape.utils import make_clip_df
 
@@ -27,15 +31,20 @@ BUNDLE_VERSION = 1
 _INDEX_NAMES = ["file", "start_time", "end_time"]
 
 
-def _preprocessor_from_config(config):
-    from opensoundscape.preprocess.preprocessors import preprocessor_from_dict
+def _waveform(audio):
+    return np.asarray(audio.samples, dtype=np.float32)
 
-    if "preprocessor" in config:
-        return preprocessor_from_dict(config["preprocessor"])
+
+def _preprocessor_from_config(config):
+    p = config.get("preprocessor")
+    if p is not None and p.get("format") == "opensoundscape.Preprocessor":
+        return Preprocessor.from_dict(p)
+    if (
+        p is not None and "pipeline" in p
+    ):  # bundles saved with a legacy AudioPreprocessor
+        return from_legacy_dict(p)
     # bundles saved by the first provisional version stored `frontend` settings
-    return AudioPreprocessor(
-        sample_duration=config["sample_duration"], sample_rate=config["sample_rate"]
-    )
+    return audio_preprocessor(config["sample_duration"], config["sample_rate"])
 
 
 class FrozenBackboneClassifier:
@@ -62,7 +71,7 @@ class FrozenBackboneClassifier:
         embedding_outputs_key: name of the backbone output with embeddings
         head: optional `MLPHead` (or object with the same interface); used for predict()
             instead of the backbone's class outputs when set
-        preprocessor: `AudioPreprocessor` controlling audio loading; by default one is created from
+        preprocessor: a `Preprocessor` (clip -> `Audio`) controlling audio loading; by default one is created from
             sample_rate and sample_duration
 
     Attributes:
@@ -100,8 +109,8 @@ class FrozenBackboneClassifier:
         self._backbone_classes = None if classes is None else list(classes)
         self.class_outputs_key = class_outputs_key
         self.embedding_outputs_key = embedding_outputs_key
-        self.preprocessor = preprocessor or AudioPreprocessor(
-            sample_duration=sample_duration, sample_rate=sample_rate
+        self.preprocessor = preprocessor or audio_preprocessor(
+            sample_duration, sample_rate
         )
         self._head = None
         self.use_head = False
@@ -203,9 +212,9 @@ class FrozenBackboneClassifier:
 
     def _load_clip(self, clip):
         if isinstance(clip, Audio):
-            return self.preprocessor.process_audio(clip)
+            return _waveform(self.preprocessor(clip))
         file, start, end = clip
-        return self.preprocessor.waveform(file, start_time=start, duration=end - start)
+        return _waveform(self.preprocessor((file, start, end)))
 
     # ------------------------------------------------------------------ inference
     def run(

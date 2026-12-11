@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from opensoundscape import ONNXModel
-from opensoundscape.preprocess.preprocessors import AudioPreprocessor
+from opensoundscape.preprocess.pipeline import audio_preprocessor
 from opensoundscape.inference import (
     FrozenBackboneClassifier,
     Backbone,
@@ -147,7 +147,7 @@ class Perch2LiteRT(LiteRTModel):
             num_threads=num_tflite_threads,
             max_batch_size=None,  # the signature accepts any batch size
             # preprocessing used by Perch: polyphase resampling, peak-normalize to 0.25
-            preprocessor=AudioPreprocessor(
+            preprocessor=audio_preprocessor(
                 sample_duration=5,
                 sample_rate=32000,
                 resample_type="polyphase",
@@ -174,7 +174,7 @@ class Perch2ONNX(ONNXModel):
             embedding_outputs_key="embedding",
             execution_providers=execution_providers,
             add_channel_dim=False,  # this model takes (batch, samples)
-            preprocessor=AudioPreprocessor(
+            preprocessor=audio_preprocessor(
                 sample_duration=5,
                 sample_rate=32000,
                 resample_type="polyphase",
@@ -207,7 +207,7 @@ class PerchV1TF(FrozenBackboneClassifier):
             classes=classes,
             class_outputs_key="label",
             embedding_outputs_key="embedding",
-            preprocessor=AudioPreprocessor(
+            preprocessor=audio_preprocessor(
                 sample_duration=5,
                 sample_rate=32000,
                 resample_type="polyphase",
