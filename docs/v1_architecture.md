@@ -202,7 +202,7 @@ CI runs the core without any adapter's package installed (the core-only job exis
 | M3 | Model contract, package format, shared run loop, frozen backends and heads moved to `models/` (fold the spike) | zoo-style examples pass on real files; round-trip of packages with several heads; metadata-rule tests |
 | M4 | Torch backend on the contract: `SpectrogramClassifier` decomposed into model + `TrainingRun`; heads shared; CAM/eval as helpers | parity of training and prediction on fixtures (loss curves within tolerance, predictions equal) |
 | M5 | Integrations moved out (wandb, Lightning, crowsetta, raven, hoplite, grad-cam, hf) | core imports none of them; adapter tests |
-| M6 | `Events`-based detectors (RIBBIT, cwt, accel-sequences); localization consumes `Events` where natural | detector outputs round-trip through `Events` |
+| M6 | `Events`-based detectors (RIBBIT, cwt, accel-sequences); localization takes and returns `Events`, with a migration guide for users | detector outputs round-trip through `Events`; localization tutorials and tests ported; migration guide written |
 | M7 | Bridge release 0.14 with `export_v1`; zoo migration; docs and tutorials rewritten | all compat fixtures export and match; zoo CI green against rc |
 | M8 | API freeze review (tiers, griffe snapshot), deprecation clean-up, `1.0.0rc0` | docs coverage, public-API tests, install-size and import-time budgets enforced in CI |
 
@@ -233,13 +233,14 @@ as `cnn_architectures` already allows); one training verb `model.train(...)` ret
 **Dependency floors (decided: raise freely).** Python 3.11 or newer (3.10 reached end of life in October 2026; 3.11 to 3.13 now, 3.14 when torch and the other dependencies support it),
 numpy 2, scipy 1.15 or newer, and pandas 2 and 3 supported (the `pandas<3` cap is lifted in M1 when the annotation code is rewritten on arrays).
 
-Open:
+Also decided:
+- **`train` is step-based** for every model, as `CNN.train(steps=...)` and head training already are (no epochs argument; the `steps=0` setup call is consistent with this).
+- **Package-folder names** (`model.json`, `backbone/`, `heads/<name>/head.json` + `weights.safetensors`, `assets/`) are final, subject only to what M3 implementation reveals.
+- **Localization takes and returns `Events`.** Detections of the same sound on several recorders come in as `Events`, positioned detections go out as `Events` (with position columns), and the
+  current localization-specific tables are replaced. Because this changes the user-facing inputs, M6 includes a migration guide for localization users (old call -> new call, with an example of converting existing data).
+  The localization algorithms themselves do not change.
 
-1. **Unit of `train`: steps or epochs?** `CNN.train` uses epochs today, and head training (`MLPClassifier.fit`) uses steps. One unit should apply to all models; I lean toward `steps` with helpers to
-   convert from epochs, since a step is well defined for every model, while an epoch depends on dataset size.
-2. **Localization boundary (not needed before M6).** The localization code keeps its own classes. The only question is what you pass in and get out at its boundary: today, tables built for it;
-   later, possibly `Events` (detections of the same sound on several recorders in; positioned detections out). No change to the localization algorithms either way.
-3. **Package-folder file names** (`model.json`, `backbone/`, `heads/<name>/head.json`, `assets/`) are placeholders, to finalize in M3 with the loading code.
+Open: none at the time of writing; new questions will be added here as milestones start.
 
 ## 14. What is kept from the current branch
 
