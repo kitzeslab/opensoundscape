@@ -61,6 +61,10 @@ complete notes and lists of merged pull requests.
   need torchaudio installed. If you wrote custom transform lists with `torchaudio.transforms.*`, they still work
   (install torchaudio yourself) or can be replaced with the equivalents above.
 
+### Removed
+
+- `annotations.find_overlapping_idxs_in_clip_df()`, deprecated in v0.13.5. Use `BoxedAnnotations.labels_on_index()`.
+
 ### Added
 
 - `AudioPreprocessor` takes `resample_type` and `peak_level`, and has `waveform(path, start_time, duration)` and `process_audio(audio)` returning float32 arrays; `opensoundscape.preprocess` (actions, `AudioPreprocessor`, `SpectrogramPreprocessor`) can be imported without torch. The torch-dependent actions live in a private module and remain available as `opensoundscape.preprocess.actions.X`.

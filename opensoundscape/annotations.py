@@ -1185,9 +1185,9 @@ def _match_annotations_to_clips(
 ):
     """find which clips each annotation overlaps enough to label, for all annotations at once
 
-    Same criteria as `find_overlapping_idxs_in_clip_df`, computed per file with numpy arrays
-    (see `opensoundscape.data._intervals.match_intervals`) instead of filtering the whole clip
-    table for each annotation.
+    An annotation labels a clip if they overlap by at least `min_label_overlap` seconds (or by
+    `min_label_fraction` of the clip). Computed per file with numpy arrays
+    (see `opensoundscape.data._intervals.match_intervals`).
 
     Args:
         clip_index: MultiIndex (file, start_time, end_time) of the clips
@@ -1215,76 +1215,6 @@ def _match_annotations_to_clips(
         min_label_fraction,
         max_matrix_elements,
     )
-
-
-def find_overlapping_idxs_in_clip_df(
-    file,
-    annotation_start,
-    annotation_end,
-    clip_df,
-    min_label_overlap,
-    min_label_fraction=None,
-):
-    """
-    Finds the (file, start_time, end_time) index values for the rows in the clip_df that overlap with the annotation_start and annotation_end
-    Args:
-        file: audio file path/name the annotation corresponds to; clip_df is filtered to this file
-        annotation_start: start time of the annotation
-        annotation_end: end time of the annotation
-        clip_df: dataframe with multi-index ['file', 'start_time', 'end_time']
-        min_label_overlap: minimum duration (seconds) of annotation within the
-                time interval for it to count as a label. Note that any annotation
-                of length less than this value will be discarded.
-                We recommend a value of 0.25 for typical bird songs, or shorter
-                values for very short-duration events such as chip calls or
-                nocturnal flight calls.
-        min_label_fraction: [default: None] if >= this fraction of an annotation
-                overlaps with the time window, it counts as a label regardless of
-                its duration. Note that *if either* of the two
-                criterea (overlap and fraction) is met, the label is 1.
-                if None (default), this criterion is not used (i.e., only min_label_overlap
-                is used). A value of 0.5 for this parameter would ensure that all
-                annotations result in at least one clip being labeled 1
-                (if there are no gaps between clips).
-         Returns:
-        [(file, start_time, end_time)]) Multi-index values for the rows in the clip_df that overlap with the annotation_start and annotation_end.
-    """
-    # filter to rows corresponding to this file
-    clip_df = clip_df.loc[clip_df.index.get_level_values(0) == file]
-    # ignore all rows that start after the annotation ends. Start is level 1 of multi-index
-    clip_df = clip_df.loc[clip_df.index.get_level_values(1) < annotation_end]
-    # and all rows that end before the annotation starts. End is level 2 of multi-index
-    clip_df = clip_df.loc[clip_df.index.get_level_values(2) > annotation_start]
-    # now for each time-window, calculate the overlaps
-    clip_df["overlap"] = [
-        overlap([annotation_start, annotation_end], [row[1], row[2]])
-        for row in clip_df.index
-    ]
-
-    # discard annotations that do not overlap with the time window
-    clip_df = clip_df[clip_df["overlap"] > 0]
-
-    # calculate the fraction of each annotation that overlaps with this time window
-    clip_df["overlap_fraction"] = [
-        overlap_fraction([annotation_start, annotation_end], [row[1], row[2]])
-        for row in clip_df.index
-    ]
-
-    # min_label_overlap is a required argument. If min_label_fraction is passed, it means
-    # we should keep annotations that have at least least min_label_fraction overlap
-    # EVEN if they have less than min_label_overlap seconds of overlap
-    if min_label_fraction is None:  # just use min_label_overlap
-        clip_df = clip_df[clip_df["overlap"] >= min_label_overlap]
-    else:
-        # get all rows that are either above min_label_overlap or min_label_fraction
-        clip_df = clip_df[
-            (clip_df["overlap"] >= min_label_overlap)
-            | (clip_df["overlap_fraction"] >= min_label_fraction)
-        ]
-    return clip_df.index
-
-
-from itertools import chain
 
 
 class CategoricalLabels:

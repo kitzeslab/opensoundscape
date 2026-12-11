@@ -1069,28 +1069,6 @@ def test_to_from_csv(boxed_annotations, saved_csv):
     assert boxed_annotations.df.equals(loaded.df)
 
 
-def test_find_overlapping_idxs_in_clip_df(boxed_annotations):
-    clip_df = generate_clip_times_df(5, clip_duration=1.0, clip_overlap=0)
-    # make it a multi-index, with the first level being the audio file, second being start, third being end time
-    clip_df["audio_file"] = "audio_file.wav"
-    clip_df = clip_df.set_index(["audio_file", "start_time", "end_time"])
-    # annotation overlaps with 1 time-window
-    idxs = annotations.find_overlapping_idxs_in_clip_df(
-        "audio_file.wav", 0, 1, clip_df, min_label_overlap=0.25
-    )
-    assert len(idxs) == 1
-    # annotation overlaps with 2 time-windows
-    idxs = annotations.find_overlapping_idxs_in_clip_df(
-        "audio_file.wav", 0, 1.3, clip_df, min_label_overlap=0.25
-    )
-    assert len(idxs) == 2
-    # annotation-overlaps with no time-windows
-    idxs = annotations.find_overlapping_idxs_in_clip_df(
-        "audio_file.wav", 1000, 1001, clip_df, min_label_overlap=0.25
-    )
-    assert len(idxs) == 0
-
-
 def test_categorical_labels_init(labels_df, labels_df_int):
     # label df with lists of string class labels
     classes = ["a", "b", "c"]
