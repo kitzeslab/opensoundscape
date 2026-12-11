@@ -62,7 +62,7 @@ Loading runs in threads (`num_workers`), not torch DataLoader processes.
 
 ## What changed in the public API
 
-- New tier-1 name `opso.FrozenBackboneClassifier`; `opso.ONNXModel` is now this light class (previously a
+- New advanced-tier (provisional) `opensoundscape.inference.FrozenBackboneClassifier`; `opso.ONNXModel` is now this light class (previously a
   `SpectrogramClassifier` subclass) and is imported eagerly (no torch). New namespace `opensoundscape.inference`.
 - `ONNXModel` is **no longer a `SpectrogramClassifier`**: it has `run/predict/embed/fit_head/save/load` but not
   `batch_forward`, `eval`, `train`, `generate_samples`, `embed_to_hoplite_db`, `.preprocessor`, `.network`.

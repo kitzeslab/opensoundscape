@@ -12,10 +12,11 @@ import pandas as pd
 import pytest
 
 import opensoundscape as opso
-from opensoundscape import Audio, FrozenBackboneClassifier, ONNXModel
+from opensoundscape import Audio, ONNXModel
 import toy_onnx
 from toy_onnx import CLASSES, DUR, N, SR, reference_outputs
 from opensoundscape.inference import (
+    FrozenBackboneClassifier,
     AudioFrontend,
     CallableBackbone,
     LiteRTBackbone,

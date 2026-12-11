@@ -45,7 +45,7 @@ complete notes and lists of merged pull requests.
 - The `IPython`, `noisereduce`, `scikit-learn` (`BoxedAnnotations.train_test_split`), `PyWavelets`, `ipywidgets` and
   `plotly` packages are imported only when the feature that needs them is used.
 - **New `opensoundscape.inference`: frozen backbones with trainable heads, no PyTorch needed for inference.**
-  `FrozenBackboneClassifier` (also `opso.FrozenBackboneClassifier`) runs a frozen model on audio (`ONNXBackbone`,
+  `opensoundscape.inference.FrozenBackboneClassifier` (provisional: expected to be reorganized before 1.0) runs a frozen model on audio (`ONNXBackbone`,
   `LiteRTBackbone`, or any function via `CallableBackbone`), with `predict`, `embed`, and `run` (multiple outputs)
   returning DataFrames indexed like `SpectrogramClassifier.predict`. A classification head can be trained on the
   embeddings with `fit_head` (uses PyTorch) and is then evaluated with numpy (`MLPHead`); `save`/`load` store backbone,

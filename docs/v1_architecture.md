@@ -183,14 +183,28 @@ Contract with the core: adapters consume and produce core types (`Events`, `Scor
 Training hooks (wandb logging, Lightning, early stopping, schedulers) are callbacks passed to `model.train(...)`. Training state (optimizer, scheduler, step counter, metrics, callbacks) lives in the `TrainingRun` object that `train` returns, not on the model (see 6).
 CI runs the core without any adapter's package installed (the core-only job exists since the lightweight-dependency work).
 
-## 9. Migration and compatibility
+## 9. Releases, migration and compatibility
 
-- **Bridge release 0.14** (last 0.x): contains the lightweight-dependency work and `export_v1(path)` for models, preprocessors and annotations-related config, which writes the
-  folder format from any 0.13/0.14 model (pickled or dict format), because the old classes exist in that codebase. Tested by exporting every fixture in `tests/fixtures/compat/` and
-  comparing predictions to the original model.
-- **1.0** contains no code to read old files. The migration page tells users: install 0.14, run `export_v1`, install 1.0.
+### Release strategy (which branch goes where)
+
+| Release | Branch / content | Why |
+|---|---|---|
+| **0.13.4** | `develop` + M1a: the algorithmic fix of `BoxedAnnotations.labels_on_index` (same API and outputs, verified against the old implementation) | a user-visible performance bug (75 s for 96k clips); independent of everything else, so it should not wait for the API work |
+| **0.14.0** | `public_api` + `light_deps` (merged on top of 0.13.4): public/advanced/private tiers with deprecation shims, lightweight default install (`[ml]` extra), torch/torchaudio/librosa removed from the core, `pandas<3` cap | stable, tested, and useful on its own. Breaking points are called out in the release notes: torch is no longer installed by default, `ONNXModel` is no longer a `SpectrogramClassifier`, torchaudio-style `Spectrogram.from_audio` kwargs |
+| **0.15.0 (bridge)** | 0.14 + `export_v1`, once the folder format and model contract exist (M3) | `export_v1` writes the 1.0 format, so it cannot be released before that format is defined; users convert models with this release (install `opensoundscape[ml]==0.15`) |
+| **1.0.0rc0** | the `v1` line (M2 to M8) | the restructure |
+
+Not all of the current branch should be treated as final in 0.14: the `opensoundscape.inference` package is a **provisional spike** that M3 replaces with `models/`. In 0.14 it is therefore advanced-tier only and documented as
+provisional (`FrozenBackboneClassifier` is not a top-level name; `opso.ONNXModel` stays top-level because it already was). The zoo ports to it in lockstep and again at rc0, which is acceptable because the same people control both.
+The working documents (`docs/v1_*.md`, `light_deps_progress.md`, `refactor_ideas.md`) are not in the Sphinx toctree and ship as repository documentation only.
+
+### Compatibility
+
+- **Bridge release** (0.15): `export_v1(path)` for models, preprocessors and related config writes the folder format from any 0.13 to 0.15 model (pickled or dict format), because the old classes exist in that codebase.
+  Tested by exporting every fixture in `tests/fixtures/compat/` and comparing predictions to the original model.
+- **1.0** contains no code to read old files. The migration page tells users: install 0.15, run `export_v1`, install 1.0.
 - The model zoo ports its ~20 models to the contract in lockstep (the spike's example file shows the pattern); its torch-based classes become trainable `ml` models or frozen ones.
-- Deprecations: tier-1 names that change get one release of warnings in 0.14 where the old and new can coexist; the rest are breaking changes listed in a migration guide.
+- Deprecations: tier-1 names that change get one release of warnings in 0.14 / 0.15 where the old and new can coexist; the rest are breaking changes listed in a migration guide.
 
 ## 10. Sequence and exit criteria
 
@@ -203,10 +217,10 @@ CI runs the core without any adapter's package installed (the core-only job exis
 | M4 | Torch backend on the contract: `SpectrogramClassifier` decomposed into model + `TrainingRun`; heads shared; CAM/eval as helpers | parity of training and prediction on fixtures (loss curves within tolerance, predictions equal) |
 | M5 | Integrations moved out (wandb, Lightning, crowsetta, raven, hoplite, grad-cam, hf) | core imports none of them; adapter tests |
 | M6 | `Events`-based detectors (RIBBIT, cwt, accel-sequences); localization takes and returns `Events`, with a migration guide for users | detector outputs round-trip through `Events`; localization tutorials and tests ported; migration guide written |
-| M7 | Bridge release 0.14 with `export_v1`; zoo migration; docs and tutorials rewritten | all compat fixtures export and match; zoo CI green against rc |
+| M7 | Bridge release 0.15 with `export_v1`; zoo migration; docs and tutorials rewritten | all compat fixtures export and match; zoo CI green against rc |
 | M8 | API freeze review (tiers, griffe snapshot), deprecation clean-up, `1.0.0rc0` | docs coverage, public-API tests, install-size and import-time budgets enforced in CI |
 
-M1 and M2 are independent of each other and of the contract, and are worth shipping in 0.14 on their own (M1 fixes a performance problem users hit today).
+M1 and M2 are independent of each other and of the contract. M1a (the algorithmic fix) ships first from `develop` as 0.13.4; the rest of M1 and M2 can ship in 0.14 or 0.15 if ready.
 
 ## 11. Budgets enforced in CI from M3
 

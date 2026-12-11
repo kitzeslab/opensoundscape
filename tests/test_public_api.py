@@ -19,8 +19,7 @@ needs_ml = pytest.mark.skipif(
 
 TIER1 = [
     "Audio", "Spectrogram", "MelSpectrogram", "SpectrogramClassifier", "CNN",
-    "load_model", "MLPClassifier", "SongSpace", "FrozenBackboneClassifier",
-    "ONNXModel", "Action",
+    "load_model", "MLPClassifier", "SongSpace", "ONNXModel", "Action",
     "SpectrogramPreprocessor", "AudioPreprocessor", "BoxedAnnotations",
     "CategoricalLabels", "set_seed", "show_tensor", "birds", "birds_path",
     "inspect", "explore_features", "explore_histogram", "ribbit", "__version__",

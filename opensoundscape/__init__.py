@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from .audio import Audio
 from .spectrogram import Spectrogram, MelSpectrogram
 from .annotations import BoxedAnnotations, CategoricalLabels
-from .inference import FrozenBackboneClassifier, ONNXModel
+from .inference import ONNXModel
 from .utils import set_seed
 from .signal_processing import ribbit
 from .sample_data import birds, birds_path
@@ -49,7 +49,6 @@ __all__ = [
     "load_model",
     "MLPClassifier",
     "SongSpace",
-    "FrozenBackboneClassifier",
     "ONNXModel",
     "Action",
     "SpectrogramPreprocessor",

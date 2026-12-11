@@ -27,8 +27,9 @@ from pathlib import Path
 
 import numpy as np
 
-from opensoundscape import FrozenBackboneClassifier, ONNXModel
+from opensoundscape import ONNXModel
 from opensoundscape.inference import (
+    FrozenBackboneClassifier,
     AudioFrontend,
     Backbone,
     CallableBackbone,

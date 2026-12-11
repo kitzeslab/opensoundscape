@@ -1,4 +1,6 @@
-"""Inference with frozen models, without PyTorch (advanced API namespace)
+"""Inference with frozen models, without PyTorch (advanced API namespace; provisional)
+
+Provisional: this package is planned to be replaced by `opensoundscape.models` in 1.0 (see docs/v1_architecture.md).
 
 A `FrozenBackboneClassifier` runs a frozen *backbone* (an ONNX or TFLite / LiteRT model, or any
 Python function) on audio clips, returning embeddings and class scores as DataFrames. A small
