@@ -126,7 +126,7 @@ of fixed overhead; scripts used for these numbers were ad hoc (not committed).
 
 ## Next steps
 
-0. Done since: M0 inventory (`v1_inventory.md`), M1a fix of the quadratic `labels_on_index` (`perf/clip-labels`, to release as 0.13.5 from `develop`), merge of `origin/develop` (0.13.4).
+0. Done since: M1b containers (`opensoundscape.data`: `Clips`, `Scores`, `Features`, `Events`; `tests/test_data_containers.py`, 26 tests); M0 inventory (`v1_inventory.md`), M1a fix of the quadratic `labels_on_index` (`perf/clip-labels`, to release as 0.13.5 from `develop`), merge of `origin/develop` (0.13.4).
 0. Direction beyond this branch: see [v1_architecture.md](v1_architecture.md) (layered 1.0 plan: core data types, model contract, folder package format, integrations as adapters, bridge release for model conversion).
 
 1. Add the core-only CI job (`uv sync --locked --no-dev`, install pytest + crowsetta, run the suite; ML test modules skip).

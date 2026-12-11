@@ -61,6 +61,12 @@ complete notes and lists of merged pull requests.
   need torchaudio installed. If you wrote custom transform lists with `torchaudio.transforms.*`, they still work
   (install torchaudio yourself) or can be replaced with the equivalents above.
 
+### Added
+
+- New provisional namespace `opensoundscape.data` with array-based containers `Clips` (the successor of `clip_df`), `Scores`, `Features` and `Events` (annotations and detections), which convert to and from
+  pandas DataFrames (`from_pandas`, `to_pandas`). `Events.to_clip_labels()` labels clips from events with the same results as `BoxedAnnotations.labels_on_index()`, and
+  `BoxedAnnotations.to_events()` / `from_events()` convert between the two. See `docs/v1_architecture.md`.
+
 ### Fixed
 
 - `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned

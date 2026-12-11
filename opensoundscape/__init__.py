@@ -82,13 +82,20 @@ _register_moved_module("opensoundscape.ribbit", "opensoundscape.signal_processin
 # warnings below only fire for modules that happened not to be imported yet.
 
 # advanced-API namespaces: lazy, no warning (reachable as opso.ml, etc.)
-_NAMESPACES = ("annotations", "inference", "ml", "preprocess", "localization")
+_NAMESPACES = (
+    "annotations",
+    "data",
+    "inference",
+    "ml",
+    "preprocess",
+    "localization",
+)
 
 # Static analyzers (Pylance, mypy) can't follow the lazy `__getattr__` below, so show
 # them the namespaces as ordinary imports. Never executed at runtime.
 # Keep in sync with _NAMESPACES (tests/test_public_api.py checks this).
 if _TYPE_CHECKING:
-    from . import annotations, inference, ml, preprocess, localization
+    from . import annotations, data, inference, ml, preprocess, localization
     from .ml.cnn import SpectrogramClassifier, CNN, load_model
     from .ml.shallow_classifier import MLPClassifier
     from .ml.song_space import SongSpace

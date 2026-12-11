@@ -88,6 +88,20 @@ def test_audio_spectrogram_workflow_without_heavy_packages():
         """)
 
 
+def test_data_containers_without_heavy_packages():
+    run_blocked(f"""
+        import numpy as np
+        from opensoundscape.data import Clips, Events, Features, Scores
+
+        clips = Clips.from_files([{AUDIO_PATH!r}], clip_duration=0.05)
+        scores = Scores(clips, np.zeros((len(clips), 2)), ["a", "b"])
+        assert scores.to_pandas().shape == (len(clips), 2)
+        assert Features(clips, np.zeros((len(clips), 3, 4))).shape[1:] == (3, 4)
+        ev = Events([0], [0.0], [0.1], [np.nan], [np.nan], [0], [{AUDIO_PATH!r}], ["a"])
+        assert ev.to_clip_labels(clips, 0.01).values.any()
+        """)
+
+
 def test_annotations_without_heavy_packages():
     run_blocked(f"""
         import pandas as pd

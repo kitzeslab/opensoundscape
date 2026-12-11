@@ -20,6 +20,8 @@ from opensoundscape.utils import (
 
 import scipy.sparse
 
+from opensoundscape.data._intervals import match_intervals
+
 try:
     import crowsetta
 except:
@@ -691,6 +693,29 @@ class BoxedAnnotations:
                     )
                 )
         return ann_objects
+
+    def to_events(self):
+        """convert to an `opensoundscape.data.Events` table (array-based, see that class)
+
+        All columns of `self.df` are kept. Convert back with `BoxedAnnotations.from_events()`.
+        """
+        from opensoundscape.data import Events
+
+        return Events.from_pandas(self.df)
+
+    @classmethod
+    def from_events(cls, events, annotation_files=None, audio_files=None):
+        """create BoxedAnnotations from an `opensoundscape.data.Events` table
+
+        Args:
+            events: `Events` object
+            annotation_files, audio_files: optional lists of files, see `__init__`
+                (audio_files defaults to the audio files of the events)
+        """
+        df = events.to_pandas()
+        if audio_files is None:
+            audio_files = list(events.files)
+        return cls(df, annotation_files=annotation_files, audio_files=audio_files)
 
     def _spawn(self, **kwargs):
         """return copy of object, replacing any desired fields from __slots__
@@ -1520,75 +1545,36 @@ def _match_annotations_to_clips(
 ):
     """find which clips each annotation overlaps enough to label, for all annotations at once
 
-    Same criteria as `find_overlapping_idxs_in_clip_df` (an annotation labels a clip if they
-    overlap in time by more than 0 seconds, and the overlap is at least `min_label_overlap`
-    seconds or, if `min_label_fraction` is given, at least that fraction of the annotation),
-    but computed per file with numpy arrays instead of filtering the whole clip table for
-    each annotation.
+    Same criteria as `find_overlapping_idxs_in_clip_df`, computed per file with numpy arrays
+    (see `opensoundscape.data._intervals.match_intervals`) instead of filtering the whole clip
+    table for each annotation.
 
     Args:
         clip_index: MultiIndex (file, start_time, end_time) of the clips
         ann_files, ann_starts, ann_ends: arrays describing the annotations
         min_label_overlap, min_label_fraction: see BoxedAnnotations.labels_on_index
-        max_matrix_elements: limits memory: the annotations of a file are processed in chunks so
-            that (annotations in chunk x clips of the file) <= this number
+        max_matrix_elements: limits memory use, see match_intervals
 
     Returns:
         (ann_pos, clip_pos): integer arrays with the position of the annotation (in the arrays
         passed in) and of the clip (in clip_index) for each matching pair
     """
-    no_matches = np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
     if len(clip_index) == 0 or len(ann_files) == 0:
-        return no_matches
-
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
     clip_codes, clip_files = pd.factorize(clip_index.get_level_values(0))
-    clip_starts = np.asarray(clip_index.get_level_values(1), dtype=float)
-    clip_ends = np.asarray(clip_index.get_level_values(2), dtype=float)
-    ann_starts = np.asarray(ann_starts, dtype=float)
-    ann_ends = np.asarray(ann_ends, dtype=float)
-    # position of each annotation's file in the unique clip files (-1: no clips for that file)
+    # code of each annotation's file in the unique clip files (-1: no clips for that file)
     ann_codes = pd.Index(clip_files).get_indexer(ann_files)
-
-    clip_order = np.argsort(clip_codes, kind="stable")
-    sorted_clip_codes = clip_codes[clip_order]
-    ann_order = np.argsort(ann_codes, kind="stable")
-    sorted_ann_codes = ann_codes[ann_order]
-    codes = np.unique(sorted_ann_codes[sorted_ann_codes >= 0])
-    clip_lo = np.searchsorted(sorted_clip_codes, codes, side="left")
-    clip_hi = np.searchsorted(sorted_clip_codes, codes, side="right")
-    ann_lo = np.searchsorted(sorted_ann_codes, codes, side="left")
-    ann_hi = np.searchsorted(sorted_ann_codes, codes, side="right")
-
-    matched_ann, matched_clip = [], []
-    for c_lo, c_hi, a_lo, a_hi in zip(clip_lo, clip_hi, ann_lo, ann_hi):
-        clips = clip_order[c_lo:c_hi]  # positions of this file's clips
-        anns = ann_order[a_lo:a_hi]  # positions of this file's annotations
-        c_start, c_end = clip_starts[clips], clip_ends[clips]
-        chunk = max(1, max_matrix_elements // len(clips))
-        for i in range(0, len(anns), chunk):
-            sub = anns[i : i + chunk]
-            a_start = ann_starts[sub][:, None]
-            a_end = ann_ends[sub][:, None]
-            # seconds of overlap between each annotation and each clip (> 0: they overlap)
-            overlap_s = np.minimum(a_end, c_end[None, :]) - np.maximum(
-                a_start, c_start[None, :]
-            )
-            keep = overlap_s > 0
-            if min_label_fraction is None:
-                keep &= overlap_s >= min_label_overlap
-            else:
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    fraction = overlap_s / (a_end - a_start)
-                keep &= (overlap_s >= min_label_overlap) | (
-                    fraction >= min_label_fraction
-                )
-            ann_hit, clip_hit = np.nonzero(keep)
-            matched_ann.append(sub[ann_hit])
-            matched_clip.append(clips[clip_hit])
-
-    if len(matched_ann) == 0:
-        return no_matches
-    return np.concatenate(matched_ann), np.concatenate(matched_clip)
+    return match_intervals(
+        clip_codes,
+        np.asarray(clip_index.get_level_values(1), dtype=float),
+        np.asarray(clip_index.get_level_values(2), dtype=float),
+        ann_codes,
+        ann_starts,
+        ann_ends,
+        min_label_overlap,
+        min_label_fraction,
+        max_matrix_elements,
+    )
 
 
 def find_overlapping_idxs_in_clip_df(

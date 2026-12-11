@@ -51,7 +51,7 @@ def test_tier1_names_resolve(name):
 
 def test_dir_lists_tier1_and_namespaces_only():
     assert set(dir(opso)) == set(TIER1) | {
-        "annotations", "inference", "ml", "preprocess", "localization",
+        "annotations", "data", "inference", "ml", "preprocess", "localization",
     }  # fmt: skip
 
 
