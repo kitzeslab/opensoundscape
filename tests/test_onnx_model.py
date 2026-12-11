@@ -14,6 +14,7 @@ pytest.importorskip("onnxruntime")
 
 import opensoundscape as opso
 from opensoundscape import CNN, ONNXModel
+from opensoundscape.data import Clips
 from opensoundscape.preprocess import preprocessors
 
 needs_onnxscript = pytest.mark.skipif(
@@ -45,7 +46,7 @@ def test_real_onnx_export_and_inference_roundtrip(tmp_path):
 
     scores = onnx_model.predict(["tests/audio/veryshort.wav"])
     assert scores.shape == (1, 2)
-    assert list(scores.columns) == ["c0", "c1"]
+    assert scores.classes == ["c0", "c1"]
     assert np.isfinite(scores.values).all()
 
 
@@ -69,8 +70,10 @@ def test_from_spectrogram_classifier_similar_values():
 
     assert embs.shape == om_embs.shape
     assert logits.shape == om_logits.shape
-    assert np.allclose(embs, om_embs, atol=1)  # sometimes differences ~0.3!
-    assert np.allclose(logits, om_logits, atol=0.1)  # sometimes differences ~0.03
+    assert np.allclose(embs, om_embs.values, atol=1)  # sometimes differences ~0.3!
+    assert np.allclose(
+        logits, om_logits.values, atol=0.1
+    )  # sometimes differences ~0.03
 
 
 @needs_onnxscript
@@ -87,17 +90,21 @@ def test_train_head_on_exported_model_and_run_without_torch(tmp_path):
         arch_weights=None,
     )
     om = ONNXModel.from_spectrogram_classifier(model)
-    clips = om.clip_df(["tests/audio/veryshort.wav"], overlap_fraction=0)
+    clips = Clips.from_files(
+        ["tests/audio/veryshort.wav"],
+        clip_duration=om.sample_duration,
+        overlap_fraction=0,
+    )
     labels = pd.DataFrame(
         {"a": np.arange(len(clips)) % 2, "b": (np.arange(len(clips)) + 1) % 2},
-        index=clips.index,
+        index=clips.to_index(),
     )
     om.fit_head(labels, labels, steps=5, hidden_layer_sizes=(8,))
     assert om.classes == ["a", "b"]
     scores = om.predict(clips)
     assert scores.shape == (len(clips), 2)
 
-    path = tmp_path / "m.opso"
+    path = tmp_path / "m"
     om.save(path)
     reloaded = ONNXModel.load(path)
     assert isinstance(reloaded, ONNXModel)

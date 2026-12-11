@@ -61,7 +61,7 @@ def make_toy_onnx_bytes(with_metadata=True):
             sample_rate=str(SR),
             sample_duration=str(DUR),
             classes='["x", "y", "z"]',
-            class_outputs_key="classifier",
+            class_outputs_key="classifier",  # (the flat keys of OpenSoundscape 0.13 exports)
             embedding_outputs_key="embedding",
         ).items():
             entry = model.metadata_props.add()

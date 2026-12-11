@@ -29,6 +29,7 @@ dependencies = [
   "joblib>=1.2.0",
   "aru-metadata-parser>=1.0.0",
   "pytz",
+  "safetensors>=0.4",  # model weights (heads, torch backbones) in the model package format
   "pyyaml>=6",  # preprocessing pipelines are saved as yaml/json
 ]
 

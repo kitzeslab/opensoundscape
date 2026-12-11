@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from .audio import Audio
 from .spectrogram import Spectrogram, MelSpectrogram
 from .annotations import BoxedAnnotations, CategoricalLabels
-from .inference import ONNXModel
+from .models import ONNXModel
 from .utils import set_seed
 from .signal_processing import ribbit
 from .sample_data import birds, birds_path
@@ -85,7 +85,7 @@ _register_moved_module("opensoundscape.ribbit", "opensoundscape.signal_processin
 _NAMESPACES = (
     "annotations",
     "data",
-    "inference",
+    "models",
     "ml",
     "preprocess",
     "localization",
@@ -95,7 +95,7 @@ _NAMESPACES = (
 # them the namespaces as ordinary imports. Never executed at runtime.
 # Keep in sync with _NAMESPACES (tests/test_public_api.py checks this).
 if _TYPE_CHECKING:
-    from . import annotations, data, inference, ml, preprocess, localization
+    from . import annotations, data, models, ml, preprocess, localization
     from .ml.cnn import SpectrogramClassifier, CNN, load_model
     from .ml.shallow_classifier import MLPClassifier
     from .ml.song_space import SongSpace

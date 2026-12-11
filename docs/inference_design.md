@@ -1,6 +1,6 @@
-# Design: frozen backbones, heads, and light inference (`opensoundscape.inference`)
+# Design: frozen backbones, heads, and light inference (historical)
 
-Status: implemented on branch `light_deps` (see [light_deps_progress.md](light_deps_progress.md)).
+Status: **superseded.** This was the first design (the `opensoundscape.inference` package); M3 replaced it with `opensoundscape.models` and the folder package format described in [v1_architecture.md](v1_architecture.md) sections 6 and 7. Kept for the reasoning behind frozen backbones and heads.
 This note records the design, what it replaces, and how it answers the model-zoo (BMZ) review
 (`opso_public_api_review.md`, section M1-M4).
 

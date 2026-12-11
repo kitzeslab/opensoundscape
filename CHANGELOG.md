@@ -44,15 +44,20 @@ complete notes and lists of merged pull requests.
   and uncommon `Spectrogram.pcen()` arguments.
 - The `IPython`, `noisereduce`, `scikit-learn` (`BoxedAnnotations.train_test_split`), `PyWavelets`, `ipywidgets` and
   `plotly` packages are imported only when the feature that needs them is used.
-- **New `opensoundscape.inference`: frozen backbones with trainable heads, no PyTorch needed for inference.**
-  `opensoundscape.inference.FrozenBackboneClassifier` (provisional: expected to be reorganized before 1.0) runs a frozen model on audio (`ONNXBackbone`,
-  `LiteRTBackbone`, or any function via `CallableBackbone`), with `predict`, `embed`, and `run` (multiple outputs)
-  returning DataFrames indexed like `SpectrogramClassifier.predict`. A classification head can be trained on the
-  embeddings with `fit_head` (uses PyTorch) and is then evaluated with numpy (`MLPHead`); `save`/`load` store backbone,
-  head and settings in one `.opso` file. See `docs/inference_design.md`.
-- **Behavior change:** `opso.ONNXModel` is now a `FrozenBackboneClassifier` and no longer needs torch.
-  It is no longer a `SpectrogramClassifier` (no `batch_forward`, `eval`, `train`, `.preprocessor`, hoplite methods);
-  `ONNXModel.from_spectrogram_classifier()` and the `ONNXModel(path)` constructor still work. Code that subclasses `ONNXModel` and uses `self.preprocessor` or sets `self.add_channel_dim` (e.g. the model zoo's `Perch2ONNX`) must pass `frontend=` / `add_channel_dim=` to the constructor instead. New `LiteRTModel` for TFLite files, and `register_backbone_type` for packages that define their own backbones (see `docs/examples/bmz_light_models.py`).
+- **New `opensoundscape.models` (provisional): frozen backbones with trainable heads, no PyTorch needed for inference.**
+  `FrozenModel` runs a frozen model on audio (`ONNXBackbone`, `LiteRTBackbone`, or any function via `CallableBackbone`).
+  `run` returns a dictionary of named outputs as `Scores` / `Features` containers (`.to_pandas()` gives the DataFrame),
+  and `predict` and `embed` are conveniences. A model holds any number of named classification heads, trained on
+  the embeddings with `fit_head` (uses PyTorch) and evaluated with numpy. Models are saved as a folder
+  (`model.json`, `backbone/` with the original model file, `heads/<name>/` with `head.json` and `weights.safetensors`)
+  that is opened in place on load, with sizes and sha256 hashes checked. `ONNXModel` and `LiteRTModel` are
+  shortcuts for ONNX and TFLite files. See `docs/v1_architecture.md` sections 6 and 7.
+- **Behavior change:** `opso.ONNXModel` is now a `FrozenModel` and no longer needs torch. `predict` and `embed` return
+  `Scores` / `Features` instead of DataFrames. It is no longer a `SpectrogramClassifier` (no `batch_forward`, `eval`, `train`,
+  `.preprocessor` as a legacy preprocessor, hoplite methods); `ONNXModel.from_spectrogram_classifier()` and the
+  `ONNXModel(path)` constructor still work, and settings stored in ONNX metadata by 0.13 are still read. Code that subclasses `ONNXModel` and uses `self.preprocessor`
+  or sets `self.add_channel_dim` (e.g. the model zoo's `Perch2ONNX`) must pass `preprocessor=` / `add_channel_dim=` to the constructor instead.
+  New `LiteRTModel` for TFLite files, and `register_backbone` for packages that define their own backbones (see `docs/examples/bmz_light_models.py`).
 - Removed unused dependencies `Deprecated`, `llvmlite` and `numba` (no longer needed without librosa).
 - **torchaudio is no longer a dependency**, not even of the `ml` extra. `TorchSpectrogramPreprocessor` uses the new
   `opensoundscape.preprocess.actions.TorchSpectrogram`, `MelScale` and `TorchAmplitudeToDB`, which match

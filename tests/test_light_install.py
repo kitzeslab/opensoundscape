@@ -192,20 +192,20 @@ def test_onnx_inference_with_head_without_heavy_packages(tmp_path):
         import numpy as np
         import opensoundscape as opso
         from opensoundscape import ONNXModel
-        from opensoundscape.inference import MLPHead
+        from opensoundscape.models import MLPHead
 
         model = ONNXModel({str(onnx_path)!r})
         scores = model.predict([{AUDIO_PATH!r}])
         emb = model.embed([{AUDIO_PATH!r}])
         assert scores.shape[1] == 3 and emb.shape[1] == 4
 
-        model.set_head(MLPHead([np.eye(4, 2)], [np.zeros(2)], classes=["p", "q"]))
-        model.save({str(tmp_path / "m.opso")!r})
-        loaded = ONNXModel.load({str(tmp_path / "m.opso")!r})
+        model.add_head("pq", MLPHead([np.eye(4, 2)], [np.zeros(2)], classes=["p", "q"]))
+        model.save({str(tmp_path / "m")!r})
+        loaded = ONNXModel.load({str(tmp_path / "m")!r})
         assert loaded.classes == ["p", "q"]
         np.testing.assert_allclose(loaded.predict([{AUDIO_PATH!r}]).values, emb.values[:, :2], rtol=1e-6)
         try:
-            loaded.fit_head(loaded.clip_df([{AUDIO_PATH!r}]).assign(a=1)[["a"]])
+            loaded.fit_head(loaded.predict([{AUDIO_PATH!r}]).to_pandas().assign(a=1)[["a"]])
         except ImportError as e:
             assert "opensoundscape[ml]" in str(e)
         else:

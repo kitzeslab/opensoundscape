@@ -2,24 +2,37 @@
 
 `MLPHead` is the numpy counterpart of `opensoundscape.ml.shallow_classifier.MLPClassifier`:
 a stack of fully connected layers with ReLU activations and a final linear layer. Heads
-are trained with PyTorch (see `FrozenBackboneClassifier.fit_head`), then run with numpy.
+are trained with PyTorch (see `FrozenModel.fit_head`), then run with numpy. They are stored in
+a folder as `head.json` (settings) and `weights.safetensors` (arrays), which needs no pickling
+and no PyTorch to read.
 """
 
+import json
+import os
+
 import numpy as np
+from safetensors.numpy import load_file, save_file
+
+HEAD_FORMAT = "opensoundscape.head"
+HEAD_SCHEMA_VERSION = 1
 
 
 class MLPHead:
     """multi-layer perceptron (fully connected layers, ReLU) evaluated with numpy
 
+    The last layer has no activation (the head returns logits).
+
     Args:
         weights: list of weight matrices, each with shape (n_in, n_out)
         biases: list of bias vectors, each with shape (n_out,)
         classes: optional list of output names, with length n_out of the last layer
-
-    The last layer has no activation (the head returns logits).
+        reads: name of the model output (embedding) that the head takes as input; None means
+            the model's default embedding output
+        metadata: optional dict of JSON-friendly information stored with the head, e.g. a
+            summary of the training data and metrics
     """
 
-    def __init__(self, weights, biases, classes=None):
+    def __init__(self, weights, biases, classes=None, reads=None, metadata=None):
         # check that the layers are consistent: one bias per weight matrix, at least one layer
         if len(weights) != len(biases) or len(weights) == 0:
             raise ValueError(
@@ -41,6 +54,8 @@ class MLPHead:
                 f"classes has length {len(self.classes)} but the head has "
                 f"{self.weights[-1].shape[1]} outputs"
             )
+        self.reads = reads
+        self.metadata = {} if metadata is None else dict(metadata)
 
     @property
     def in_features(self):
@@ -81,7 +96,7 @@ class MLPHead:
 
     # --- conversion to and from PyTorch ------------------------------------------
     @classmethod
-    def from_torch(cls, module, classes=None):
+    def from_torch(cls, module, classes=None, reads=None, metadata=None):
         """create from an `opensoundscape.ml.shallow_classifier.MLPClassifier` (or any
         torch.nn.Sequential/Module whose Linear layers, in order, form an MLP with ReLUs)
 
@@ -90,6 +105,7 @@ class MLPHead:
         Args:
             module: the trained torch module
             classes: output names; default: the module's `classes` attribute if it has one
+            reads, metadata: see the class docstring
 
         Returns:
             MLPHead with a copy of the module's weights
@@ -103,7 +119,7 @@ class MLPHead:
         biases = [m.bias.detach().cpu().numpy() for m in linears]
         if classes is None:
             classes = getattr(module, "classes", None)
-        return cls(weights, biases, classes=classes)
+        return cls(weights, biases, classes=classes, reads=reads, metadata=metadata)
 
     def to_torch(self):
         """create an `opensoundscape.ml.shallow_classifier.MLPClassifier` with these weights
@@ -130,65 +146,68 @@ class MLPHead:
         return clf
 
     # --- saving -----------------------------------------------------------------
-    def to_arrays(self):
-        """describe the head as a dict of arrays, e.g. for `np.savez`
+    def save(self, directory):
+        """save the head in a folder as `head.json` and `weights.safetensors`
 
-        Returns:
-            dict with `n_layers` and `weight_i` / `bias_i` for each layer i
+        Args:
+            directory: folder to write to (created if it does not exist)
         """
-        arrays = {"n_layers": np.array(len(self.weights))}
+        os.makedirs(directory, exist_ok=True)
+        # the arrays: weight_i has shape (n_in, n_out), bias_i has shape (n_out,)
+        tensors = {}
         for i, (w, b) in enumerate(zip(self.weights, self.biases)):
-            arrays[f"weight_{i}"] = w
-            arrays[f"bias_{i}"] = b
-        return arrays
-
-    @classmethod
-    def from_arrays(cls, arrays, classes=None):
-        """re-create a head from the dict returned by `to_arrays()` (classes are given separately)"""
-        n = int(arrays["n_layers"])
-        return cls(
-            [arrays[f"weight_{i}"] for i in range(n)],
-            [arrays[f"bias_{i}"] for i in range(n)],
-            classes=classes,
+            tensors[f"weight_{i}"] = np.ascontiguousarray(w)
+            tensors[f"bias_{i}"] = np.ascontiguousarray(b)
+        # safetensors also keeps a small string header, so the weights file identifies itself
+        save_file(
+            tensors,
+            os.path.join(directory, "weights.safetensors"),
+            metadata={"format": HEAD_FORMAT, "type": "mlp"},
         )
-
-    def save(self, path):
-        """save the head to a .npz file (the class names are stored too, if there are any)"""
-        arrays = self.to_arrays()
-        # class names are stored as a json string so that no pickling is needed to load them
-        if self.classes is not None:
-            arrays["classes_json"] = np.array(_json_dumps(self.classes))
-        np.savez(path, **arrays)
+        # everything else (class names, which embedding is read, notes) goes in json
+        settings = dict(
+            format=HEAD_FORMAT,
+            schema_version=HEAD_SCHEMA_VERSION,
+            type="mlp",
+            n_layers=len(self.weights),
+            classes=None if self.classes is None else _plain_list(self.classes),
+            reads=self.reads,
+            metadata=self.metadata,
+        )
+        with open(os.path.join(directory, "head.json"), "w") as f:
+            json.dump(settings, f, indent=2)
 
     @classmethod
-    def load(cls, path):
+    def load(cls, directory):
         """load a head saved with `save`
 
         Args:
-            path: path of the .npz file
+            directory: folder containing `head.json` and `weights.safetensors`
 
         Returns:
             MLPHead
         """
-        with np.load(path, allow_pickle=False) as f:
-            arrays = {k: f[k] for k in f.files}
-        classes = (
-            _json_loads(str(arrays.pop("classes_json")))
-            if "classes_json" in arrays
-            else None
+        with open(os.path.join(directory, "head.json")) as f:
+            settings = json.load(f)
+        # refuse files of another kind, or written by a newer version of this package
+        if settings.get("format") != HEAD_FORMAT or settings.get("type") != "mlp":
+            raise ValueError(f"{directory} is not a saved MLPHead")
+        if settings["schema_version"] > HEAD_SCHEMA_VERSION:
+            raise ValueError(
+                f"head schema version {settings['schema_version']} is newer than this "
+                f"version of OpenSoundscape supports ({HEAD_SCHEMA_VERSION})"
+            )
+        tensors = load_file(os.path.join(directory, "weights.safetensors"))
+        n = settings["n_layers"]
+        return cls(
+            [tensors[f"weight_{i}"] for i in range(n)],
+            [tensors[f"bias_{i}"] for i in range(n)],
+            classes=settings["classes"],
+            reads=settings["reads"],
+            metadata=settings["metadata"],
         )
-        return cls.from_arrays(arrays, classes=classes)
 
 
-def _json_dumps(x):
-    """json string of x"""
-    import json
-
-    return json.dumps(x)
-
-
-def _json_loads(s):
-    """python object from a json string"""
-    import json
-
-    return json.loads(s)
+def _plain_list(values):
+    """list of python values for a sequence that may contain numpy scalars (for json)"""
+    return [v.item() if hasattr(v, "item") else v for v in values]

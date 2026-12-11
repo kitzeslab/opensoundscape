@@ -10,6 +10,8 @@ To use a model from any other framework, wrap a function with `CallableBackbone`
 subclass `Backbone`.
 """
 
+import os
+import shutil
 import warnings
 
 import numpy as np
@@ -19,18 +21,19 @@ class Backbone:
     """Base class of frozen backbones
 
     Subclasses implement `forward()` (batch of waveforms -> dict of arrays) and set
-    `output_names`. To be saved inside a model bundle, they also implement `to_bundle()`
-    and `from_bundle()` and are registered in `BACKBONE_TYPES`.
+    `output_names`. To be saved in a model package, they also implement `save_files()`,
+    `get_config()` and `from_files()`, and are registered with `register_backbone`.
 
     Attributes:
         output_names: list of names of the arrays returned by `forward`
         max_batch_size: if not None, larger batches are split into chunks of this size
             (for models compiled with a fixed or limited batch size)
+        kind: name under which the class is registered; saved in model packages
     """
 
     output_names = ()
     max_batch_size = None
-    type_name = None  # key used in saved bundles
+    kind = None
 
     def forward(self, waveforms):
         """run the model on one batch (implemented by subclasses)
@@ -71,22 +74,34 @@ class Backbone:
         # join the batches back together, one array per output
         return {k: np.concatenate([np.asarray(c[k]) for c in chunks]) for k in keys}
 
-    # --- saving inside a model bundle -------------------------------------------------
-    def to_bundle(self):
-        """describe this backbone for storing in a saved model (implemented by subclasses)
+    # --- saving in a model package ---------------------------------------------------
+    def save_files(self, directory):
+        """copy the model file(s) of this backbone into a directory (implemented by subclasses)
+
+        Args:
+            directory: existing directory to write to
 
         Returns:
-            tuple `(config, model_bytes)`: a JSON-friendly dict of the settings needed to
-            re-create the backbone, and the bytes of the model file (or None)
+            list of the names (relative to `directory`) of the files written
         """
         raise NotImplementedError(
-            f"{type(self).__name__} cannot be saved in a model bundle. Pass "
-            "`backbone=` when loading the model instead."
+            f"{type(self).__name__} cannot be saved in a model package. Save the model with "
+            "`include_backbone=False` and pass `backbone=` when loading it instead."
         )
 
+    def get_config(self):
+        """the settings needed to re-create this backbone from its files, as a JSON-friendly dict"""
+        raise NotImplementedError
+
     @classmethod
-    def from_bundle(cls, config, model_bytes):
-        """re-create a backbone from the values returned by `to_bundle()`"""
+    def from_files(cls, directory, files, config):
+        """re-create a backbone from files written by `save_files()`
+
+        Args:
+            directory: directory containing the files
+            files: the list of file names returned by `save_files()`
+            config: the dict returned by `get_config()`
+        """
         raise NotImplementedError
 
 
@@ -139,7 +154,7 @@ class ONNXBackbone(Backbone):
         max_batch_size: split larger batches into chunks of this size (None for no limit)
     """
 
-    type_name = "onnx"
+    kind = "onnx"
 
     def __init__(
         self,
@@ -159,6 +174,7 @@ class ONNXBackbone(Backbone):
 
         self.providers = tuple(providers)
         self._model_bytes = None
+        self._model_path = None
         # create the inference session from a ready session, the bytes of a model, or a file path
         if isinstance(model, ort.InferenceSession):
             self.session = model
@@ -194,29 +210,24 @@ class ONNXBackbone(Backbone):
         outs = self.session.run(None, {self.input_name: x})
         return dict(zip(self.output_names, outs))
 
-    def to_bundle(self):
-        """settings and model file bytes for storing this backbone in a saved model"""
-        # read the model file if we do not already have its bytes
-        if self._model_bytes is None:
-            path = getattr(self, "_model_path", None)
-            if path is None:
-                raise ValueError(
-                    "This ONNXBackbone was created from an InferenceSession, whose model file "
-                    "is not available to save. Create it from a path or bytes."
-                )
-            with open(path, "rb") as f:
-                self._model_bytes = f.read()
-        config = dict(
+    def save_files(self, directory):
+        """copy the ONNX file into `directory` (written as "model.onnx" if created from bytes)"""
+        return _copy_model_file(
+            self._model_path, self._model_bytes, directory, "model.onnx"
+        )
+
+    def get_config(self):
+        """settings that, with the model file, re-create this backbone"""
+        return dict(
             providers=list(self.providers),
             add_channel_dim=self.add_channel_dim,
             max_batch_size=self.max_batch_size,
         )
-        return config, self._model_bytes
 
     @classmethod
-    def from_bundle(cls, config, model_bytes):
-        """re-create from the values returned by `to_bundle()`"""
-        return cls(model_bytes, **config)
+    def from_files(cls, directory, files, config):
+        """re-create from files written by `save_files()` (the file is opened in place)"""
+        return cls(os.path.join(directory, files[0]), **config)
 
 
 class LiteRTBackbone(Backbone):
@@ -235,7 +246,7 @@ class LiteRTBackbone(Backbone):
         max_batch_size: maximum clips per call to the interpreter [default: 1]
     """
 
-    type_name = "litert"
+    kind = "litert"
 
     def __init__(
         self,
@@ -257,6 +268,7 @@ class LiteRTBackbone(Backbone):
         self.num_threads = num_threads
         self.signature = signature
         self._model_bytes = None
+        self._model_path = None
         # create the interpreter from the bytes of a model or from a file path
         if isinstance(model, (bytes, bytearray)):
             self._model_bytes = bytes(model)
@@ -283,43 +295,73 @@ class LiteRTBackbone(Backbone):
         outs = self._runner(**{self.input_name: waveforms.astype(self.input_dtype)})
         return {k: np.asarray(v) for k, v in outs.items()}
 
-    def to_bundle(self):
-        """settings and model file bytes for storing this backbone in a saved model"""
-        # read the model file if we do not already have its bytes
-        if self._model_bytes is None:
-            with open(self._model_path, "rb") as f:
-                self._model_bytes = f.read()
-        config = dict(
+    def save_files(self, directory):
+        """copy the .tflite file into `directory` (written as "model.tflite" if created from bytes)"""
+        return _copy_model_file(
+            self._model_path, self._model_bytes, directory, "model.tflite"
+        )
+
+    def get_config(self):
+        """settings that, with the model file, re-create this backbone"""
+        return dict(
             num_threads=self.num_threads,
             signature=self.signature,
             input_name=self.input_name,
             max_batch_size=self.max_batch_size,
         )
-        return config, self._model_bytes
 
     @classmethod
-    def from_bundle(cls, config, model_bytes):
-        """re-create from the values returned by `to_bundle()`"""
-        return cls(model_bytes, **config)
+    def from_files(cls, directory, files, config):
+        """re-create from files written by `save_files()` (the file is opened in place)"""
+        return cls(os.path.join(directory, files[0]), **config)
 
 
-BACKBONE_TYPES = {cls.type_name: cls for cls in (ONNXBackbone, LiteRTBackbone)}
-"""backbone classes that can be saved in and loaded from model bundles, by type name"""
+def _copy_model_file(path, model_bytes, directory, default_name):
+    """write a backbone's model file into a directory
+
+    Args:
+        path: path of the model file, or None if the backbone was created from bytes
+        model_bytes: the bytes of the model file (used if there is no path)
+        directory: directory to write to
+        default_name: file name to use when writing bytes
+
+    Returns:
+        list with the name of the file written (the original file name is kept when copying)
+    """
+    # copy the original file, keeping its name
+    if path is not None:
+        name = os.path.basename(path)
+        shutil.copyfile(path, os.path.join(directory, name))
+    # no file on disk (created from bytes): write the bytes
+    elif model_bytes is not None:
+        name = default_name
+        with open(os.path.join(directory, name), "wb") as f:
+            f.write(model_bytes)
+    else:
+        raise ValueError(
+            "this backbone was created from an object that has no model file to save "
+            "(e.g. an onnxruntime InferenceSession). Create it from a path or bytes."
+        )
+    return [name]
 
 
-def register_backbone_type(cls):
+BACKBONE_KINDS = {cls.kind: cls for cls in (ONNXBackbone, LiteRTBackbone)}
+"""backbone classes that can be saved in and loaded from model packages, by kind"""
+
+
+def register_backbone(cls):
     """class decorator: allow models using this Backbone subclass to be saved and loaded
 
-    The class must define a unique `type_name` string and implement `to_bundle()` and
-    `from_bundle()`. Packages that define their own backbones (such as the bioacoustics model
-    zoo) use this so that `model.save()` embeds the backbone file and
-    `FrozenBackboneClassifier.load()` can recreate it.
+    The class must define a unique `kind` string and implement `save_files()`, `get_config()`
+    and `from_files()`. Packages that define their own backbones (such as the bioacoustics
+    model zoo) use this so that `model.save()` stores the backbone's files and `load()` can
+    re-create it.
 
     Example:
     ```python
-    @register_backbone_type
+    @register_backbone
     class MyBackbone(Backbone):
-        type_name = "my_package.my_backbone"
+        kind = "my_package.my_backbone"
         ...
     ```
 
@@ -329,12 +371,12 @@ def register_backbone_type(cls):
     Returns:
         the same class (so that this can be used as a decorator)
     """
-    # the type name is how a saved model says which class to re-create
-    if not cls.type_name:
-        raise ValueError("a registered Backbone class must define `type_name`")
-    # warn if this replaces a different class registered under the same name
-    existing = BACKBONE_TYPES.get(cls.type_name)
+    # the kind is how a saved model says which class to re-create
+    if not cls.kind:
+        raise ValueError("a registered Backbone class must define `kind`")
+    # warn if this replaces a different class registered under the same kind
+    existing = BACKBONE_KINDS.get(cls.kind)
     if existing is not None and existing is not cls:
-        warnings.warn(f"replacing the registered backbone type {cls.type_name!r}")
-    BACKBONE_TYPES[cls.type_name] = cls
+        warnings.warn(f"replacing the registered backbone kind {cls.kind!r}")
+    BACKBONE_KINDS[cls.kind] = cls
     return cls

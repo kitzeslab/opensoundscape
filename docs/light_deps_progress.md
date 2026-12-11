@@ -42,7 +42,7 @@ models (ONNX / TFLite) with a light dependency stack.
 | Full suite in dev env | DONE: 1010 passed (1009 + docs-coverage fix); torch-free env with onnx/onnxruntime: 502 passed, 122 skipped. Core-only env (no torch): 480 passed, 119 skipped, 1 xdist-only flake (see ideas log) |
 | CI: core-only job | TODO |
 | README / install docs: describe extras | TODO |
-| Light inference: `opensoundscape.inference` (backbones, `MLPHead`, `AudioFrontend`, `FrozenBackboneClassifier`, `ONNXModel`, `LiteRTModel`); design in [inference_design.md](inference_design.md); `tests/test_inference.py` (21), `tests/test_onnx_model.py`, no-torch test in `test_light_install.py` | DONE; `LiteRTBackbone` and a custom BirdNET backbone also verified on real Perch v2 / BirdNET .tflite files and ONNX Perch (see inference_design.md, `docs/examples/bmz_light_models.py`) |
+| Light inference: now `opensoundscape.models` (backbones, `MLPHead`, `FrozenModel`, `ONNXModel`, `LiteRTModel`, folder package format); first design in [inference_design.md](inference_design.md); `tests/test_models.py`, `tests/test_onnx_model.py`, no-torch test in `test_light_install.py` | DONE; `LiteRTBackbone` and a custom BirdNET backbone also verified on real Perch v2 / BirdNET .tflite files and ONNX Perch (see inference_design.md, `docs/examples/bmz_light_models.py`) |
 | Remove torchaudio from `ml`: `actions.TorchSpectrogram` / `MelScale` / `TorchAmplitudeToDB`, legacy JSON aliases, `tests/test_torch_transforms.py` (34 tests) | DONE (commit following `4d137f8`) |
 
 ## Implemented changes

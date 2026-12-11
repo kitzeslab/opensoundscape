@@ -1,6 +1,6 @@
-"""How the bioacoustics model zoo (BMZ) can define models on `opensoundscape.inference`
+"""How the bioacoustics model zoo (BMZ) can define models on `opensoundscape.models`
 
-Each class below is a few lines of configuration on top of `FrozenBackboneClassifier`; none
+Each class below is a few lines of configuration on top of `FrozenModel`; none
 needs PyTorch (a light OpenSoundscape install plus the runtime for the model file format):
 
   BirdNET        TFLite, using intermediate tensors   pip install opensoundscape ai-edge-litert
@@ -22,6 +22,7 @@ Only BirdNET, Perch2LiteRT and Perch2ONNX were run against real model files; Per
 pattern for TensorFlow models and was not run (TensorFlow is not installed in the test environment).
 """
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -29,12 +30,12 @@ import numpy as np
 
 from opensoundscape import ONNXModel
 from opensoundscape.preprocess.pipeline import audio_preprocessor
-from opensoundscape.inference import (
-    FrozenBackboneClassifier,
+from opensoundscape.models import (
+    FrozenModel,
     Backbone,
     CallableBackbone,
     LiteRTModel,
-    register_backbone_type,
+    register_backbone,
 )
 
 
@@ -51,11 +52,11 @@ def _download(repo_id, filename):
 #    BirdNET's embedding is an intermediate tensor (the layer before the classifier), which is not
 #    a signature output, so we write a small Backbone using the interpreter's tensor API.
 # ---------------------------------------------------------------------------------------------
-@register_backbone_type  # lets model.save() embed the .tflite file and load() recreate it
+@register_backbone  # lets model.save() store the .tflite file in the package and load() recreate it
 class BirdNETBackbone(Backbone):
     """BirdNET TFLite model: outputs "embedding" (1024) and "logits" (6522 classes)"""
 
-    type_name = "bmz.birdnet_tflite"
+    kind = "bmz.birdnet_tflite"
     output_names = ["embedding", "logits"]
 
     def __init__(self, tflite_model, num_threads=1):
@@ -90,17 +91,27 @@ class BirdNETBackbone(Backbone):
             "logits": it.get_tensor(self._logits_index).copy(),
         }
 
-    def to_bundle(self):
-        if self._bytes is None:
-            self._bytes = Path(self._path).read_bytes()
-        return dict(num_threads=self.num_threads), self._bytes
+    def save_files(self, directory):
+        """copy the .tflite file into the model package (keeping its name)"""
+        name = Path(self._path).name if self._path else "model.tflite"
+        target = Path(directory) / name
+        if self._path:
+            shutil.copyfile(self._path, target)
+        else:
+            target.write_bytes(self._bytes)
+        return [name]
+
+    def get_config(self):
+        """settings needed, besides the file, to re-create the backbone"""
+        return dict(num_threads=self.num_threads)
 
     @classmethod
-    def from_bundle(cls, config, model_bytes):
-        return cls(model_bytes, **config)
+    def from_files(cls, directory, files, config):
+        """re-create from the package: the file is opened in place, not read into memory"""
+        return cls(Path(directory) / files[0], **config)
 
 
-class BirdNET(FrozenBackboneClassifier):
+class BirdNET(FrozenModel):
     """BirdNET v2.4 global bird classifier (TFLite)
 
     Args:
@@ -122,8 +133,8 @@ class BirdNET(FrozenBackboneClassifier):
             sample_rate=48000,
             sample_duration=3,
             classes=classes,
-            class_outputs_key="logits",
-            embedding_outputs_key="embedding",
+            class_output="logits",
+            embedding_output="embedding",
         )
 
 
@@ -142,8 +153,8 @@ class Perch2LiteRT(LiteRTModel):
             sample_rate=32000,
             sample_duration=5,
             classes=classes,
-            class_outputs_key="label",
-            embedding_outputs_key="embedding",
+            class_output="label",
+            embedding_output="embedding",
             num_threads=num_tflite_threads,
             max_batch_size=None,  # the signature accepts any batch size
             # preprocessing used by Perch: polyphase resampling, peak-normalize to 0.25
@@ -171,7 +182,7 @@ class Perch2ONNX(ONNXModel):
             sample_rate=32000,
             sample_duration=5.0,
             classes=[],
-            embedding_outputs_key="embedding",
+            embedding_output="embedding",
             execution_providers=execution_providers,
             add_channel_dim=False,  # this model takes (batch, samples)
             preprocessor=audio_preprocessor(
@@ -187,7 +198,7 @@ class Perch2ONNX(ONNXModel):
 # 4. TensorFlow SavedModel: any function that maps a numpy batch to arrays is a backbone.
 #    (Pattern only: not run in the test environment.)
 # ---------------------------------------------------------------------------------------------
-class PerchV1TF(FrozenBackboneClassifier):
+class PerchV1TF(FrozenModel):
     """Perch v1 / bird-vocalization-classifier as a TensorFlow SavedModel"""
 
     def __init__(self, saved_model_dir, classes=None):
@@ -205,8 +216,8 @@ class PerchV1TF(FrozenBackboneClassifier):
             sample_rate=32000,
             sample_duration=5,
             classes=classes,
-            class_outputs_key="label",
-            embedding_outputs_key="embedding",
+            class_output="label",
+            embedding_output="embedding",
             preprocessor=audio_preprocessor(
                 sample_duration=5,
                 sample_rate=32000,
@@ -239,6 +250,6 @@ if __name__ == "__main__":
     emb = model.embed([audio])
     print("embeddings", emb.shape)
     if model.classes:
-        scores = model.predict([audio], activation="sigmoid")
+        scores = model.predict([audio], activation="sigmoid").to_pandas()
         print(scores.iloc[0].sort_values(ascending=False).head(3))
     print("torch imported:", "torch" in sys.modules)
