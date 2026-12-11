@@ -151,6 +151,10 @@ class SafeAudioDataloader(torch.utils.data.DataLoader):
         # existing dataset. Re-use it, since Lightning does not pass the arguments that
         # were used to create it (eg clip_overlap, bypass_augmentations, raise_errors)
         dataset = kwargs.pop("dataset", None)
+        if dataset is not None and collate_fn is identity:
+            # Lightning reads `.collate_fn` from the old dataloader, which is always `identity`
+            # (see below); recover the user's collate_fn, remembered on the dataset
+            collate_fn = getattr(dataset, "_batch_collate_fn", identity)
         if dataset is None:
             dataset = AudioFileDataset(
                 samples=samples,
@@ -174,6 +178,7 @@ class SafeAudioDataloader(torch.utils.data.DataLoader):
         # main process, in __iter__, because it might not handle invalid samples
         super().__init__(dataset=dataset, collate_fn=identity, **kwargs)
         self.batch_collate_fn = collate_fn
+        dataset._batch_collate_fn = collate_fn  # survives re-creation by Lightning
 
     def _iter_with_invalid(self):
         """generator of batches including any samples that failed to preprocess

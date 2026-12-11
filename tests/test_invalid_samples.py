@@ -181,6 +181,15 @@ def test_dataloader_custom_collate_fn(make_df, pre):
     assert [tuple(x.shape) for x, _ in dl] == [(2, 1, 64, 64), (1, 1, 64, 64)]
 
 
+def test_dataloader_recreated_by_lightning_keeps_collate_fn(make_df, pre):
+    """Lightning re-creates dataloaders from their attributes (e.g. to replace the sampler)"""
+    from lightning.pytorch.utilities.data import _update_dataloader
+
+    dl = SafeAudioDataloader(make_df("gxg"), pre, batch_size=2, collate_fn=len)
+    new = _update_dataloader(dl, torch.utils.data.SequentialSampler(dl.dataset))
+    assert new.dataset is dl.dataset and list(new) == [2]
+
+
 def test_dataloader_report(make_df, pre, tmp_path):
     df = make_df("gxg")
     dl = SafeAudioDataloader(df, pre)

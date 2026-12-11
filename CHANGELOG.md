@@ -54,6 +54,7 @@ complete notes and lists of merged pull requests.
 - Samples that fail to preprocess are no longer inserted to a Hoplite database, or used to compute
   validation metrics, fit classifiers on embeddings, or search for similar samples.
 - Invalid samples are now reported when using `num_workers>0`.
+- A custom `collate_fn` of `SafeAudioDataloader` is kept when Lightning re-creates the dataloader (e.g. when it replaces the sampler for multi-device training).
 - `predict_with_trainer()` ignored the arguments for clip overlap and augmentation, raising an
   error when using overlapping clips.
 - `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned
