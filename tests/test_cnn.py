@@ -1931,7 +1931,6 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
         def __getitem__(self, idx):
             return self._samples[idx]
 
-
     class FakeDB:
         def __init__(self):
             self.commits = 0

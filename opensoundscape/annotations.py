@@ -968,22 +968,40 @@ class BoxedAnnotations:
             # subset annotations to user-specified classes,
             # removing rows with annotations for other classes
             df = df[df["annotation"].isin(classes)]
+        class_list = list(classes)
+        class_index = pd.Index(class_list)
+        if not class_index.is_unique:
+            raise ValueError("class_subset must not contain duplicate class names")
 
         # if desired, warn users about files with no annotations
         if warn_no_annotations:
-            all_files = clip_df.index.get_level_values(0).unique()
-            for file in all_files:
-                if not file == file:  # file is NaN, get corresponding rows
-                    file_df = df[df["audio_file"].isnull()]
-                else:  # subset annotations to this file
-                    file_df = df[df["audio_file"] == file]
-
+            annotated_files = set(df["audio_file"].dropna())
+            any_missing_file_name = bool(df["audio_file"].isnull().any())
+            for file in clip_df.index.get_level_values(0).unique():
+                if not file == file:  # file is NaN: matches annotations without a file
+                    has_annotations = any_missing_file_name
+                else:
+                    has_annotations = file in annotated_files
                 # warn user if no annotations correspond to this file
-                if len(file_df) == 0:
+                if not has_annotations:
                     warnings.warn(
                         f"No annotations matched the file {file}. "
                         " There will be no positive labels for this file."
                     )
+
+        # find all (annotation, clip) pairs with enough overlap, at once
+        # (vectorized over the annotations of each file; cost grows with the number of
+        # annotations x clips *within a file*, not with all annotations x all clips)
+        ann_class = class_index.get_indexer(df["annotation"].to_numpy())
+        ann_pos, clip_pos = _match_annotations_to_clips(
+            clip_df.index,
+            ann_files=df["audio_file"].to_numpy(),
+            ann_starts=df["start_time"].to_numpy(),
+            ann_ends=df["end_time"].to_numpy(),
+            min_label_overlap=min_label_overlap,
+            min_label_fraction=min_label_fraction,
+        )
+        pair_class = ann_class[ann_pos]  # class position of each matched annotation
 
         # initialize an empty dataframe with the same index as clip_df
         output_df = clip_df.copy()
@@ -991,58 +1009,27 @@ class BoxedAnnotations:
         # how we store labels depends on `multihot` argument, either
         # multi-hot 2d array of 0/1 or lists of integer class indices
         if return_type == "multihot":
-            # add columns for each class with 0s. We will add 1s in the loop below
-            output_df[classes] = False
-
-            # add the annotations by adding class index positions to appropriate rows
-            for class_name in classes:
-                # get just the annotations for this class
-                class_annotations = df[df["annotation"] == class_name]
-                for _, row in class_annotations.iterrows():
-                    # find the rows sufficiently overlapped by this annotation, gets the multi-index back
-                    df_idxs = find_overlapping_idxs_in_clip_df(
-                        file=row["audio_file"],
-                        annotation_start=row["start_time"],
-                        annotation_end=row["end_time"],
-                        clip_df=clip_df,
-                        min_label_overlap=min_label_overlap,
-                        min_label_fraction=min_label_fraction,
-                    )
-                    if len(df_idxs) > 0:
-                        output_df.loc[df_idxs, class_name] = True
+            hits = np.zeros((len(clip_df), len(class_list)), dtype=bool)
+            hits[clip_pos, pair_class] = True
+            if len(class_list) > 0:
+                output_df[class_list] = hits
             return output_df
-        else:  # create 'labels' column with lists of integer class indices
-            output_df["labels"] = [[] for _ in range(len(output_df))]
-
-            # add the annotations by adding the integer class indices to row label lists
-            for class_idx, class_name in enumerate(classes):
-                # get just the annotations for this class
-                class_annotations = df[df["annotation"] == class_name]
-                for _, row in class_annotations.iterrows():
-                    # find the rows that overlap with the annotation enough in time
-                    df_idxs = find_overlapping_idxs_in_clip_df(
-                        file=row["audio_file"],
-                        annotation_start=row["start_time"],
-                        annotation_end=row["end_time"],
-                        clip_df=clip_df,
-                        min_label_overlap=min_label_overlap,
-                        min_label_fraction=min_label_fraction,
-                    )
-
-                    for idx in df_idxs:
-                        # add the string class name or integer class index to the appropriate rows' labels
-                        # if the class name is already in the list, don't add it again
-                        # unless keep_duplicates is True
-                        if return_type == "classes":
-                            if keep_duplicates or (
-                                class_name not in output_df.at[idx, "labels"]
-                            ):
-                                output_df.at[idx, "labels"].append(class_name)
-                        else:
-                            if keep_duplicates or (
-                                class_idx not in output_df.at[idx, "labels"]
-                            ):
-                                output_df.at[idx, "labels"].append(class_idx)
+        else:  # create 'labels' column with lists of class indices or names
+            # for each clip, labels are ordered by class position, then by annotation order
+            order = np.lexsort((ann_pos, pair_class, clip_pos))
+            pair_clip, pair_cls = clip_pos[order], pair_class[order]
+            if not keep_duplicates and len(order) > 0:
+                # keep each class once per clip
+                first = np.ones(len(order), dtype=bool)
+                first[1:] = (pair_clip[1:] != pair_clip[:-1]) | (
+                    pair_cls[1:] != pair_cls[:-1]
+                )
+                pair_clip, pair_cls = pair_clip[first], pair_cls[first]
+            names = class_list if return_type == "classes" else range(len(class_list))
+            labels = [[] for _ in range(len(output_df))]
+            for clip_idx, class_idx in zip(pair_clip.tolist(), pair_cls.tolist()):
+                labels[clip_idx].append(names[class_idx])
+            output_df["labels"] = labels
 
             if return_type == "CategoricalLabels":
                 return CategoricalLabels.from_categorical_labels_df(
@@ -1513,6 +1500,88 @@ def _df_to_crowsetta_bboxes(df):
         )
         for i in df.index
     ]
+
+
+def _match_annotations_to_clips(
+    clip_index,
+    ann_files,
+    ann_starts,
+    ann_ends,
+    min_label_overlap,
+    min_label_fraction=None,
+    max_matrix_elements=4_000_000,
+):
+    """find which clips each annotation overlaps enough to label, for all annotations at once
+
+    Same criteria as `find_overlapping_idxs_in_clip_df` (an annotation labels a clip if they
+    overlap in time by more than 0 seconds, and the overlap is at least `min_label_overlap`
+    seconds or, if `min_label_fraction` is given, at least that fraction of the annotation),
+    but computed per file with numpy arrays instead of filtering the whole clip table for
+    each annotation.
+
+    Args:
+        clip_index: MultiIndex (file, start_time, end_time) of the clips
+        ann_files, ann_starts, ann_ends: arrays describing the annotations
+        min_label_overlap, min_label_fraction: see BoxedAnnotations.labels_on_index
+        max_matrix_elements: limits memory: the annotations of a file are processed in chunks so
+            that (annotations in chunk x clips of the file) <= this number
+
+    Returns:
+        (ann_pos, clip_pos): integer arrays with the position of the annotation (in the arrays
+        passed in) and of the clip (in clip_index) for each matching pair
+    """
+    no_matches = np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
+    if len(clip_index) == 0 or len(ann_files) == 0:
+        return no_matches
+
+    clip_codes, clip_files = pd.factorize(clip_index.get_level_values(0))
+    clip_starts = np.asarray(clip_index.get_level_values(1), dtype=float)
+    clip_ends = np.asarray(clip_index.get_level_values(2), dtype=float)
+    ann_starts = np.asarray(ann_starts, dtype=float)
+    ann_ends = np.asarray(ann_ends, dtype=float)
+    # position of each annotation's file in the unique clip files (-1: no clips for that file)
+    ann_codes = pd.Index(clip_files).get_indexer(ann_files)
+
+    clip_order = np.argsort(clip_codes, kind="stable")
+    sorted_clip_codes = clip_codes[clip_order]
+    ann_order = np.argsort(ann_codes, kind="stable")
+    sorted_ann_codes = ann_codes[ann_order]
+    codes = np.unique(sorted_ann_codes[sorted_ann_codes >= 0])
+    clip_lo = np.searchsorted(sorted_clip_codes, codes, side="left")
+    clip_hi = np.searchsorted(sorted_clip_codes, codes, side="right")
+    ann_lo = np.searchsorted(sorted_ann_codes, codes, side="left")
+    ann_hi = np.searchsorted(sorted_ann_codes, codes, side="right")
+
+    matched_ann, matched_clip = [], []
+    for c_lo, c_hi, a_lo, a_hi in zip(clip_lo, clip_hi, ann_lo, ann_hi):
+        clips = clip_order[c_lo:c_hi]  # positions of this file's clips
+        anns = ann_order[a_lo:a_hi]  # positions of this file's annotations
+        c_start, c_end = clip_starts[clips], clip_ends[clips]
+        chunk = max(1, max_matrix_elements // len(clips))
+        for i in range(0, len(anns), chunk):
+            sub = anns[i : i + chunk]
+            a_start = ann_starts[sub][:, None]
+            a_end = ann_ends[sub][:, None]
+            # seconds of overlap between each annotation and each clip (> 0: they overlap)
+            overlap_s = np.minimum(a_end, c_end[None, :]) - np.maximum(
+                a_start, c_start[None, :]
+            )
+            keep = overlap_s > 0
+            if min_label_fraction is None:
+                keep &= overlap_s >= min_label_overlap
+            else:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    fraction = overlap_s / (a_end - a_start)
+                keep &= (overlap_s >= min_label_overlap) | (
+                    fraction >= min_label_fraction
+                )
+            ann_hit, clip_hit = np.nonzero(keep)
+            matched_ann.append(sub[ann_hit])
+            matched_clip.append(clips[clip_hit])
+
+    if len(matched_ann) == 0:
+        return no_matches
+    return np.concatenate(matched_ann), np.concatenate(matched_clip)
 
 
 def find_overlapping_idxs_in_clip_df(

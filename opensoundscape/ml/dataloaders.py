@@ -29,6 +29,11 @@ class SafeAudioDataloader(torch.utils.data.DataLoader):
 
     Either way, `.report()` lists the samples that failed to preprocess.
 
+    Note: `len(dataloader)` is the number of batches of the full dataset. When dropping invalid
+    samples (the default), fewer batches may be produced, so `len()` is an upper bound that can
+    overestimate the number of batches (for example, progress bars may end early). With
+    `keep_invalid_samples=True`, the number of batches is always `len(dataloader)`.
+
     Contains an AudioFileDataset as its .dataset attribute.
 
     During inference, we allow the user to pass any of these formatas for `samples`:

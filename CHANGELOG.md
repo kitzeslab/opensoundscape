@@ -18,6 +18,15 @@ complete notes and lists of merged pull requests.
     subsequent samples. Code that iterates over the dataloader does not need to handle
     failed samples, but must not assume that the Nth sample is the Nth row of the dataset's
     `label_df` (instead, use `sample.key`). Use `SafeAudioDataloader(..., keep_invalid_samples=True)` to receive failed samples (with `.data=None`).
+    Because failed samples are dropped while loading, `len(dataloader)` can overestimate the
+    number of batches (it counts batches of the full dataset): it is an upper bound, so progress
+    bars may end early. With `keep_invalid_samples=True`, the number of batches is exactly `len(dataloader)`.
+  - `predict_dataloader()` previously defaulted to `invalid_sample_behavior="placeholder"`, which kept
+    a row for every sample by substituting a zero-valued placeholder for samples that failed to preprocess.
+    There are no placeholders now: iterating the dataloader skips failed samples, and
+    `invalid_sample_behavior="placeholder"` (deprecated) behaves like the new default. To keep one item
+    per sample, use `keep_invalid_samples=True` (invalid samples have `.data=None`). `predict()` and `embed()`
+    still return one row per sample, with `nan` for failed samples.
   - `predict()` and `embed()` still return one row per sample, with `nan` for failed samples.
     Training drops failed samples, rather than replacing them with other samples.
     `generate_samples()` and `generate_cams()` omit them.
@@ -47,6 +56,12 @@ complete notes and lists of merged pull requests.
 - Invalid samples are now reported when using `num_workers>0`.
 - `predict_with_trainer()` ignored the arguments for clip overlap and augmentation, raising an
   error when using overlapping clips.
+- `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned
+  the whole clip table, so time grew with annotations x clips (about 75 s for 96,000 clips and 32,000 annotations). It now matches annotations
+  to clips file by file with numpy and scales linearly: the same 96,000 clips take 0.02 s, and 1.2 million clips with 400,000 annotations take 0.25 s.
+  Results are identical to the previous implementation (checked on randomized inputs for every `return_type` and option), except that duplicate class names in
+  `class_subset` now raise a `ValueError`, and annotations whose end time is before the start time no longer raise an `AssertionError` (they never label a clip).
+  `warn_no_annotations=True` is also much faster.
 
 ## [v0.13.4]
 
