@@ -9,7 +9,7 @@ Entries for v0.13.2 and earlier were backfilled (in condensed form) from the
 [GitHub releases](https://github.com/kitzeslab/opensoundscape/releases); see those pages for
 complete notes and lists of merged pull requests.
 
-## [Unreleased]
+## [v0.13.5]
 
 ### Changed
 
