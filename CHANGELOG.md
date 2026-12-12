@@ -39,6 +39,8 @@ complete notes and lists of merged pull requests.
 
 - `SafeAudioDataloader` argument `invalid_sample_behavior`: use `raise_errors`
 - `dataloader.dataset.dataset`: use `dataloader.dataset`, which is now an `AudioFileDataset`
+- `annotations.find_overlapping_idxs_in_clip_df()`: will be removed in v0.14.0. Use
+  `BoxedAnnotations.clip_labels()` or `BoxedAnnotations.labels_on_index()`
 
 ### Removed
 
