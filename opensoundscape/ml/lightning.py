@@ -7,11 +7,39 @@ import torch
 import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
 
-from opensoundscape.ml.dataloaders import collate_audio_samples
+from opensoundscape.ml.dataloaders import collate_audio_samples, filter_to_valid
 from opensoundscape.ml.utils import apply_activation_layer, check_labels
 from opensoundscape.ml.datasets import AudioFileDataset
 from opensoundscape.logging import wandb_table
 from opensoundscape.ml.cnn import SpectrogramModule
+
+
+class _RaiseIfAllInvalid(L.Callback):
+    """raise an error if all training or all validation samples fail to preprocess
+
+    Otherwise, Lightning skips every batch: it would appear to succeed without training the
+    model, or raise an unrelated error when saving a checkpoint because val loss is missing.
+
+    Note: with multiple devices, each process only knows about its own samples, so this
+    does not detect the failures.
+
+    Args:
+        dataloaders: dictionary of {name: SafeAudioDataloader}
+    """
+
+    def __init__(self, dataloaders):
+        self.dataloaders = dataloaders
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        # runs after the epoch's validation and before ModelCheckpoint's on_train_epoch_end
+        for name, dataloader in self.dataloaders.items():
+            dataset = dataloader.dataset
+            n_samples = dataset.label_df.index.nunique()
+            if 0 < n_samples <= len(dataset.preprocessing_failures):
+                raise RuntimeError(
+                    f"All {name} samples failed to preprocess. "
+                    "Use raise_errors=True to see the error."
+                )
 
 
 class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
@@ -54,9 +82,18 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
 
         typically returns logits (raw, untransformed model outputs)
         """
+        samples, is_valid = filter_to_valid(samples)
+        if len(samples) == 0:  # all samples in the batch failed to preprocess
+            return torch.full((len(is_valid), len(self.classes)), torch.nan)
         batch_tensors, _ = collate_audio_samples(samples)
         batch_tensors = batch_tensors.to(self.device)
-        return self.network(batch_tensors)
+        logits = self.network(batch_tensors)
+        if all(is_valid):
+            return logits
+        # add rows of nan for samples that failed to preprocess
+        outputs = logits.new_full((len(is_valid), *logits.shape[1:]), torch.nan)
+        outputs[torch.tensor(is_valid, device=logits.device)] = logits
+        return outputs
 
     def save(self, path, save_hooks=False, weights_only=False):
         """save model with weights using Trainer.save_checkpoint()
@@ -284,11 +321,15 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             )
 
         # Set Up DataLoaders
+        # keep_invalid_samples=True because Lightning requires that the number of batches is
+        # exactly len(dataloader): otherwise, it skips validation when there are fewer.
+        # training_step() and validation_step() drop the invalid samples
         train_dataloader = self.train_dataloader(
             samples=train_df,
             batch_size=batch_size,
             num_workers=num_workers,
             raise_errors=raise_errors,
+            keep_invalid_samples=True,
         )
 
         # TODO: enable multiple validation sets
@@ -297,6 +338,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             batch_size=batch_size,
             num_workers=num_workers,
             raise_errors=raise_errors,
+            keep_invalid_samples=True,
             clip_overlap=0,
             final_clip="extend",
             bypass_augmentations=True,
@@ -309,10 +351,14 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             save_top_k=1,
             monitor="val0_loss" if validation_df is not None else "train_loss",
         )
+        # also raise an error if all samples fail to preprocess
+        invalid_callback = _RaiseIfAllInvalid(
+            {"training": train_dataloader, "validation": val_loader}
+        )
         if "callbacks" in kwargs:
-            kwargs["callbacks"].append(checkpoint_callback)
+            kwargs["callbacks"].extend([invalid_callback, checkpoint_callback])
         else:
-            kwargs["callbacks"] = [checkpoint_callback]
+            kwargs["callbacks"] = [invalid_callback, checkpoint_callback]
 
         ## Train ##
 
@@ -329,7 +375,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             )
 
         # warn the user if there were invalid samples (samples that failed to preprocess)
-        invalid_samples = train_dataloader.dataset.report(log=invalid_samples_log)
+        invalid_samples = train_dataloader.report(log=invalid_samples_log)
         print(
             f"{len(invalid_samples)} of {len(train_df)} total training "
             f"samples failed to preprocess",
@@ -444,12 +490,13 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             batch_size=batch_size,
             num_workers=num_workers,
             raise_errors=raise_errors,
+            keep_invalid_samples=True,  # forward() gives these nan scores
             **dataloader_kwargs,
         )
 
         # check for matching class list
-        if len(dataloader.dataset.dataset.classes) > 0 and list(self.classes) != list(
-            dataloader.dataset.dataset.classes
+        if len(dataloader.dataset.classes) > 0 and list(self.classes) != list(
+            dataloader.dataset.classes
         ):
             warnings.warn(
                 "The columns of input samples df differ from `model.classes`."
@@ -473,7 +520,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         #     wandb_session.log(
         #         {
         #             "Peprocessed_samples": wandb_table(
-        #                 dataloader.dataset.dataset,
+        #                 dataloader.dataset,
         #                 self.wandb_logging["n_preview_samples"],
         #             )
         #         }
@@ -488,12 +535,12 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         pred_scores = apply_activation_layer(pred_scores, activation_layer)
 
         # return DataFrame with same index/columns as prediction_dataset's df
-        df_index = dataloader.dataset.dataset.label_df.index
+        df_index = dataloader.dataset.label_df.index
         score_df = pd.DataFrame(index=df_index, data=pred_scores, columns=self.classes)
 
         # warn the user if there were invalid samples (failed to preprocess)
         # and log them to a file
-        invalid_samples = dataloader.dataset.report(log=invalid_samples_log)
+        invalid_samples = dataloader.report(log=invalid_samples_log)
 
         # log top-scoring samples per class to wandb table
         # if wandb_session is not None:

@@ -9,6 +9,63 @@ Entries for v0.13.2 and earlier were backfilled (in condensed form) from the
 [GitHub releases](https://github.com/kitzeslab/opensoundscape/releases); see those pages for
 complete notes and lists of merged pull requests.
 
+## [v0.13.5]
+
+### Changed
+
+- **Behavior change:** handling of audio samples that fail to preprocess:
+  - `SafeAudioDataloader` now drops failed samples by default and tops up batches with
+    subsequent samples. Code that iterates over the dataloader does not need to handle
+    failed samples, but must not assume that the Nth sample is the Nth row of the dataset's
+    `label_df` (instead, use `sample.key`). Use `SafeAudioDataloader(..., keep_invalid_samples=True)` to receive failed samples (with `.data=None`).
+    Because failed samples are dropped while loading, `len(dataloader)` can overestimate the
+    number of batches (it counts batches of the full dataset): it is an upper bound, so progress
+    bars may end early. With `keep_invalid_samples=True`, the number of batches is exactly `len(dataloader)`.
+  - `predict_dataloader()` previously defaulted to `invalid_sample_behavior="placeholder"`, which kept
+    a row for every sample by substituting a zero-valued placeholder for samples that failed to preprocess.
+    There are no placeholders now: iterating the dataloader skips failed samples, and
+    `invalid_sample_behavior="placeholder"` (deprecated) behaves like the new default. To keep one item
+    per sample, use `keep_invalid_samples=True` (invalid samples have `.data=None`). `predict()` and `embed()`
+    still return one row per sample, with `nan` for failed samples.
+  - `predict()` and `embed()` still return one row per sample, with `nan` for failed samples.
+    Training drops failed samples, rather than replacing them with other samples.
+    `generate_samples()` and `generate_cams()` omit them.
+  - The invalid samples returned by `predict(return_invalid_samples=True)` and saved to
+    `invalid_samples_log` now have an `error` column.
+- `AudioFileDataset` has a new argument, `raise_errors`. If False, returns failed samples with
+  `.data=None`.
+
+### Deprecated
+
+- `SafeAudioDataloader` argument `invalid_sample_behavior`: use `raise_errors`
+- `dataloader.dataset.dataset`: use `dataloader.dataset`, which is now an `AudioFileDataset`
+- `annotations.find_overlapping_idxs_in_clip_df()`: will be removed in v0.14.0. Use
+  `BoxedAnnotations.clip_labels()` or `BoxedAnnotations.labels_on_index()`
+
+### Removed
+
+- `opensoundscape.ml.safe_dataset.SafeDataset`. `dataloader.dataset.report()` is now
+  `dataloader.report()`, and `AudioSample.is_alternative` is no longer set.
+
+### Fixed
+
+- Samples that failed to preprocess could receive scores from a copy of another sample's audio,
+  in models whose preprocessors do not produce a Tensor.
+- Prediction no longer raises an error if the first sample (for each dataloader worker) fails
+  to preprocess.
+- Samples that fail to preprocess are no longer inserted to a Hoplite database, or used to compute
+  validation metrics, fit classifiers on embeddings, or search for similar samples.
+- Invalid samples are now reported when using `num_workers>0`.
+- A custom `collate_fn` of `SafeAudioDataloader` is kept when Lightning re-creates the dataloader (e.g. when it replaces the sampler for multi-device training).
+- `predict_with_trainer()` ignored the arguments for clip overlap and augmentation, raising an
+  error when using overlapping clips.
+- `BoxedAnnotations.labels_on_index()` (and so `clip_labels()`) was extremely slow for large annotation tables: for each annotation it scanned
+  the whole clip table, so time grew with annotations x clips (about 75 s for 96,000 clips and 32,000 annotations). It now matches annotations
+  to clips file by file with numpy and scales linearly: the same 96,000 clips take 0.02 s, and 1.2 million clips with 400,000 annotations take 0.25 s.
+  Results are identical to the previous implementation (checked on randomized inputs for every `return_type` and option), except that duplicate class names in
+  `class_subset` now raise a `ValueError`, and annotations whose end time is before the start time no longer raise an `AssertionError` (they never label a clip).
+  `warn_no_annotations=True` is also much faster.
+
 ## [v0.13.4]
 
 >Note: v0.13.3 was yanked from PyPI because its distributables were broken due to a gitignored module. It was otherwise equivalent to v0.13.4.

@@ -53,13 +53,17 @@ class AudioFileDataset(torch.utils.data.Dataset):
         audio_root:
             optionally pass a root directory (pathlib.Path or str) to prepend to each file path
             - if None (default), samples must contain full paths to files
+        raise_errors:
+            if True [default], raises an error if a sample fails to preprocess
+            if False, returns an AudioSample for the failed sample with .data=None and
+            .preprocessing_exception containing a description of the error
         **kwargs: passed to make_clip_df via _ingest_samples_argument
 
     Returns:
         sample (AudioSample object)
 
     Raises:
-        PreprocessingError if exception is raised during __getitem__
+        PreprocessingError if exception is raised during __getitem__ and raise_errors=True
 
     Effects:
         self.invalid_samples will contain a set of paths that did not successfully
@@ -72,6 +76,7 @@ class AudioFileDataset(torch.utils.data.Dataset):
         preprocessor,
         bypass_augmentations=False,
         audio_root=None,
+        raise_errors=True,
         **kwargs,
     ):
         super().__init__()
@@ -111,6 +116,26 @@ class AudioFileDataset(torch.utils.data.Dataset):
 
         self.bypass_augmentations = bypass_augmentations
         """if True, skips Actions with .is_augmentation=True"""
+
+        self.raise_errors = raise_errors
+        """if False, returns samples with .data=None rather than raising preprocessing errors"""
+
+        self.preprocessing_failures = {}
+        """{sample.key: error description}, recorded when iterating a SafeAudioDataloader"""
+
+    @property
+    def dataset(self):
+        """deprecated: returns self
+
+        SafeAudioDataloader.dataset is now an AudioFileDataset, rather than a SafeDataset
+        wrapping it. This supports existing code that uses dataloader.dataset.dataset
+        """
+        warnings.warn(
+            "`dataloader.dataset.dataset` is deprecated, use `dataloader.dataset`",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self
 
     @classmethod
     def from_categorical_df(
@@ -165,13 +190,27 @@ class AudioFileDataset(torch.utils.data.Dataset):
         )
 
         # preprocessor.forward will raise PreprocessingError if something fails
-        sample = self.preprocessor.forward(
-            sample,
-            bypass_augmentations=self.bypass_augmentations,
-            break_on_key=break_on_key,
-            break_on_type=break_on_type,
-        )
+        try:
+            sample = self.preprocessor.forward(
+                sample,
+                bypass_augmentations=self.bypass_augmentations,
+                break_on_key=break_on_key,
+                break_on_type=break_on_type,
+            )
+        except Exception as exc:
+            if self.raise_errors:
+                raise
+            # return this sample without any data, so that it can't be mistaken for valid.
+            # We store a description rather than the exception: exceptions hold references
+            # to the data being processed, and lose their cause when sent from a worker
+            sample.data = None
+            sample.trace = None
+            cause = exc.__cause__ or exc
+            sample.preprocessing_exception = f"{type(cause).__name__}: {cause}"
 
+        # identifies the sample by its index value in label_df. Note that this can differ from
+        # (sample.source, sample.start_time, sample.end_time), eg if using audio_root
+        sample.key = self.label_df.index[idx]
         return sample
 
     def __repr__(self):
