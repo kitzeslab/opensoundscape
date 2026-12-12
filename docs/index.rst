@@ -112,6 +112,7 @@ Suggested citation:
 
    tutorials/annotations
    tutorials/train_cnn
+   tutorials/evaluate_cnn
    tutorials/transfer_learning
    tutorials/training_with_lightning
    tutorials/customize_cnn_training
