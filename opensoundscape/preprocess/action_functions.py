@@ -73,6 +73,10 @@ def adaptive_random_gain(
             - if audio.dBFS + gain < min_output_level, gain_range is
             restricted to ensure resulting audio is at least min_output_level dBFS
     """
+    # No finite gain can lift digital silence to a nonzero target level.
+    # Sampling from (inf, upper) instead creates NaNs and corrupts training.
+    if audio.rms == 0:
+        return audio_random_gain(audio, dB_range=gain_range, clip_range=clip_range)
     # constrain the lower bound of the gain range to ensure we don't reduce
     # the level below the desired minimum
     gain_lower_bound = max(gain_range[0], min_output_level - audio.dBFS)

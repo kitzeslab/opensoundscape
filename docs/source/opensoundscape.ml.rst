@@ -60,14 +60,6 @@ opensoundscape.ml.loss module
    :undoc-members:
    :show-inheritance:
 
-opensoundscape.ml.safe\_dataset module
---------------------------------------
-
-.. automodule:: opensoundscape.ml.safe_dataset
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 opensoundscape.ml.sampling module
 ---------------------------------
 

@@ -1,4 +1,5 @@
 import warnings
+from typing import Any
 from pathlib import Path
 import pandas as pd
 
@@ -6,17 +7,128 @@ import torch
 import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
 
-from opensoundscape.ml.dataloaders import collate_audio_samples
+from opensoundscape.ml.dataloaders import collate_audio_samples, filter_to_valid
 from opensoundscape.ml.utils import apply_activation_layer, check_labels
 from opensoundscape.ml.datasets import AudioFileDataset
-from opensoundscape.logging import WandBLogger, logger_lifecycle
+from opensoundscape.logging import (
+    BaseLogger,
+    WandBLogger,
+    _clear_model_hooks,
+    _validate_log_interval,
+    logger_lifecycle,
+)
 from opensoundscape.ml.cnn import SpectrogramModule
+
+
+class _RaiseIfAllInvalid(L.Callback):
+    """raise an error if all training or all validation samples fail to preprocess
+
+    Otherwise, Lightning skips every batch: it would appear to succeed without training the
+    model, or raise an unrelated error when saving a checkpoint because val loss is missing.
+
+    Note: with multiple devices, each process only knows about its own samples, so this
+    does not detect the failures.
+
+    Args:
+        dataloaders: dictionary of {name: SafeAudioDataloader}
+    """
+
+    def __init__(self, dataloaders):
+        self.dataloaders = dataloaders
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        # runs after the epoch's validation and before ModelCheckpoint's on_train_epoch_end
+        for name, dataloader in self.dataloaders.items():
+            if dataloader is None:
+                continue
+            dataset = dataloader.dataset
+            n_samples = dataset.label_df.index.nunique()
+            if 0 < n_samples <= len(dataset.preprocessing_failures):
+                raise RuntimeError(
+                    f"All {name} samples failed to preprocess. "
+                    "Use raise_errors=True to see the error."
+                )
+
+
+def _same_wandb_run(left, right):
+    if left is right:
+        return True
+    if left is None or right is None:
+        return False
+    if getattr(getattr(left, "settings", None), "base_url", None) != getattr(
+        getattr(right, "settings", None), "base_url", None
+    ):
+        return False
+    identity = tuple(getattr(left, key, None) for key in ("entity", "project", "id"))
+    return (
+        identity[0] is not None
+        and bool(identity[1])
+        and bool(identity[2])
+        and identity
+        == tuple(getattr(right, key, None) for key in ("entity", "project", "id"))
+    )
+
+
+def _trainer_wandb_run(logger):
+    if isinstance(logger, _OpenSoundscapeLightningLogger) and isinstance(
+        logger.model_logger, WandBLogger
+    ):
+        return logger.model_logger.run
+    experiment = vars(logger).get("_experiment")
+    if experiment is None and isinstance(logger, L.pytorch.loggers.WandbLogger):
+        import wandb
+
+        # Lightning will reuse this run regardless of its requested ID. Bind it
+        # now so deduplication and subsequent Trainer logging see the same run.
+        # Without a current run, leave lazy initialization to Lightning.
+        if wandb.run is not None:
+            experiment = logger.experiment
+    return experiment
+
+
+class _OpenSoundscapeLightningLogger(L.pytorch.loggers.Logger):
+    """Bridge Lightning metrics to the model's configured logger."""
+
+    def __init__(self, model_logger: BaseLogger):
+        super().__init__()
+        self.model_logger = model_logger
+
+    @property
+    def name(self):
+        return type(self.model_logger).__name__
+
+    @property
+    def version(self):
+        return "0"
+
+    def log_hyperparams(self, params):
+        pass
+
+    def log_metrics(self, metrics, step=None):
+        normalized = {
+            key: (
+                value.detach().cpu().item()
+                if isinstance(value, torch.Tensor) and value.ndim == 0
+                else value
+            )
+            for key, value in metrics.items()
+        }
+        self.model_logger.log_metrics(normalized, step=step)
+
+    def save(self):
+        pass
+
+    def finalize(self, status):
+        # logger_lifecycle owns BaseLogger setup/finish around fit_with_trainer.
+        pass
 
 
 class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # The CNN counter must not mask LightningModule.lr_scheduler_step().
+        self._opso_lr_scheduler_step = self.__dict__.pop("lr_scheduler_step", -1)
         self.lightning_mode = True
         self.compute_per_class_metrics = False
         self.save_hyperparameters()
@@ -54,9 +166,26 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
 
         typically returns logits (raw, untransformed model outputs)
         """
+        samples, is_valid = filter_to_valid(samples)
+        if len(samples) == 0:  # all samples in the batch failed to preprocess
+            return torch.full((len(is_valid), len(self.classes)), torch.nan)
         batch_tensors, _ = collate_audio_samples(samples)
         batch_tensors = batch_tensors.to(self.device)
-        return self.network(batch_tensors)
+        logits = self.network(batch_tensors)
+        if all(is_valid):
+            return logits
+        # add rows of nan for samples that failed to preprocess
+        outputs = logits.new_full((len(is_valid), *logits.shape[1:]), torch.nan)
+        outputs[torch.tensor(is_valid, device=logits.device)] = logits
+        return outputs
+
+    def configure_optimizers(self, reset_optimizer=False, restart_scheduler=False):
+        """Use Lightning's scheduler key and advance it once per optimizer step."""
+        configured = super().configure_optimizers(reset_optimizer, restart_scheduler)
+        return {
+            "optimizer": configured["optimizer"],
+            "lr_scheduler": {"scheduler": configured["scheduler"], "interval": "step"},
+        }
 
     def save(self, path, save_hooks=False, weights_only=False):
         """save model with weights using Trainer.save_checkpoint()
@@ -86,18 +215,15 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         # save a pickled model object; will not work across opso versions
         model_copy = copy.copy(self)
         model_copy.model_logger = None
+        model_copy.__dict__.pop("_logger_operation_active", None)
+        model_copy._trainer = None
         model_copy = copy.deepcopy(model_copy)
 
         # save the preprocessor as a dictionary so we can reload/recreate it
         model_copy.hparams.preprocessor_dict = model_copy.preprocessor.to_dict()
 
         if not save_hooks:
-            # remove all forward and backward hooks on network.modules()
-            from collections import OrderedDict
-
-            for m in model_copy.network.modules():
-                m._forward_hooks = OrderedDict()
-                m._backward_hooks = OrderedDict()
+            _clear_model_hooks(model_copy)
 
         t = L.Trainer()
         t.strategy.connect(model=model_copy)
@@ -135,10 +261,14 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         epochs=1,
         batch_size=1,
         num_workers=0,
-        save_path=".",  # TODO: TypeError: unsupported format string passed to NoneType.__format__ if None is passed
+        save_path=".",
         invalid_samples_log="./invalid_training_samples.log",
         raise_errors=False,
         checkpoint_path=None,
+        *,
+        audio_root=None,
+        log_interval=None,
+        wandb_session=None,
         **kwargs,
     ):
         """Train with a Lightning Trainer.
@@ -151,7 +281,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
                 a dataframe of files and labels for training the model
                 - either has index `file` or multi-index (file,start_time,end_time)
             validation_df:
-                a dataframe of files and labels for evaluating the model
+                a nonempty dataframe of files and labels for evaluating the model
                 [default: None means no validation is performed]
             batch_size:
                 number of training files simultaneously passed through
@@ -162,16 +292,10 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             save_path:
                 location to save intermediate and best model objects
                 [default=".", ie current location of script]
-            save_interval:
-                interval in epochs to save model object with weights [default:1]
-                Note: the best model is always saved to best.model
-                in addition to other saved epochs.
-            log_interval:
-                interval in batches to print training loss/metrics
-            validation_interval:
-                interval in epochs to test the model on the validation set
-                Note that model will only update it's best score and save best.model
-                file on epochs that it performs validation.
+            audio_root: optional root directory for relative audio paths.
+            log_interval: deprecated alias for ``model_logger.log_interval``;
+                prefer configuring the logger directly.
+            wandb_session: deprecated, temporary alias for ``model_logger``.
             invalid_samples_log:
                 file path: log all samples that failed in preprocessing
                 (file written when training completes)
@@ -209,6 +333,17 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
                 "evaluated using the performance on the training set."
             )
 
+        if log_interval is None:
+            log_interval = getattr(self.model_logger, "log_interval", 50)
+        else:
+            warnings.warn(
+                "fit_with_trainer(log_interval=...) is deprecated; set "
+                "model.model_logger.log_interval instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        kwargs.setdefault("log_every_n_steps", _validate_log_interval(log_interval))
+
         if self.model_logger is not None:
             self.model_logger.update_config(
                 {
@@ -217,19 +352,26 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
                     "num_workers": num_workers,
                     "optimizer_params": self.optimizer_params,
                     "lr_scheduler_params": self.lr_scheduler_params,
+                    "log_interval": log_interval,
                     "model_save_path": Path(save_path).resolve(),
                 }
             )
             self.model_logger.log_samples(
                 "training_samples",
                 AudioFileDataset(
-                    train_df, self.preprocessor, bypass_augmentations=False
+                    train_df,
+                    self.preprocessor,
+                    audio_root=audio_root,
+                    bypass_augmentations=False,
                 ),
             )
             self.model_logger.log_samples(
                 "training_samples_no_aug",
                 AudioFileDataset(
-                    train_df, self.preprocessor, bypass_augmentations=True
+                    train_df,
+                    self.preprocessor,
+                    audio_root=audio_root,
+                    bypass_augmentations=True,
                 ),
             )
             if validation_df is not None:
@@ -238,32 +380,77 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
                     AudioFileDataset(
                         validation_df,
                         self.preprocessor,
+                        audio_root=audio_root,
                         bypass_augmentations=True,
                     ),
                 )
-            if isinstance(self.model_logger, WandBLogger) and "logger" not in kwargs:
-                kwargs["logger"] = L.pytorch.loggers.WandbLogger(
-                    experiment=self.model_logger.run
+            configured_loggers = kwargs.get("logger")
+            if configured_loggers is True:
+                trainer_loggers = [L.pytorch.loggers.CSVLogger(save_dir=save_path)]
+            elif configured_loggers is None or configured_loggers is False:
+                trainer_loggers = []
+            elif isinstance(configured_loggers, (list, tuple)):
+                trainer_loggers = list(configured_loggers)
+            else:
+                trainer_loggers = [configured_loggers]
+
+            unique_loggers = []
+            runs: list[Any] = []
+            bridged = False
+            # Prefer a native Trainer logger when an explicit bridge also
+            # targets that run, regardless of their order in the input list.
+            for trainer_logger in sorted(
+                trainer_loggers,
+                key=lambda item: isinstance(item, _OpenSoundscapeLightningLogger),
+            ):
+                if isinstance(trainer_logger, _OpenSoundscapeLightningLogger):
+                    if trainer_logger.model_logger is self.model_logger:
+                        if bridged:
+                            continue
+                        bridged = True
+                run = _trainer_wandb_run(trainer_logger)
+                if run is not None:
+                    if any(_same_wandb_run(run, previous) for previous in runs):
+                        continue
+                    runs.append(run)
+                unique_loggers.append(trainer_logger)
+            trainer_loggers = unique_loggers
+            same_wandb_run = isinstance(self.model_logger, WandBLogger) and any(
+                _same_wandb_run(run, self.model_logger.run) for run in runs
+            )
+            if not same_wandb_run and not bridged:
+                trainer_loggers.append(
+                    _OpenSoundscapeLightningLogger(self.model_logger)
                 )
+            kwargs["logger"] = trainer_loggers
 
         # Set Up DataLoaders
+        # keep_invalid_samples=True because Lightning requires that the number of batches is
+        # exactly len(dataloader): otherwise, it skips validation when there are fewer.
+        # training_step() and validation_step() drop the invalid samples
         train_dataloader = self.train_dataloader(
             samples=train_df,
             batch_size=batch_size,
             num_workers=num_workers,
             raise_errors=raise_errors,
+            audio_root=audio_root,
+            keep_invalid_samples=True,
         )
 
         # TODO: enable multiple validation sets
-        val_loader = self.predict_dataloader(
-            samples=validation_df,
-            batch_size=batch_size,
-            num_workers=num_workers,
-            raise_errors=raise_errors,
-            clip_overlap=0,
-            final_clip="extend",
-            bypass_augmentations=True,
-        )
+        val_loader = None
+        if validation_df is not None:
+            val_loader = self.predict_dataloader(
+                samples=validation_df,
+                batch_size=batch_size,
+                num_workers=num_workers,
+                raise_errors=raise_errors,
+                audio_root=audio_root,
+                keep_invalid_samples=True,
+                clip_overlap=0,
+                final_clip="extend",
+                bypass_augmentations=True,
+            )
 
         # keep best epoch using a callback
         # add this to any user-specified callbacks
@@ -272,10 +459,17 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             save_top_k=1,
             monitor="val0_loss" if validation_df is not None else "train_loss",
         )
+        # also raise an error if all samples fail to preprocess
+        invalid_callback = _RaiseIfAllInvalid(
+            {"training": train_dataloader, "validation": val_loader}
+        )
         if "callbacks" in kwargs:
-            kwargs["callbacks"].append(checkpoint_callback)
+            kwargs["callbacks"] = list(kwargs["callbacks"]) + [
+                invalid_callback,
+                checkpoint_callback,
+            ]
         else:
-            kwargs["callbacks"] = [checkpoint_callback]
+            kwargs["callbacks"] = [invalid_callback, checkpoint_callback]
 
         ## Train ##
 
@@ -292,7 +486,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             )
 
         # warn the user if there were invalid samples (samples that failed to preprocess)
-        invalid_samples = train_dataloader.dataset.report(log=invalid_samples_log)
+        invalid_samples = train_dataloader.report(log=invalid_samples_log)
         print(
             f"{len(invalid_samples)} of {len(train_df)} total training "
             f"samples failed to preprocess",
@@ -317,6 +511,7 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         return_invalid_samples=False,
         lightning_trainer_kwargs=None,
         dataloader_kwargs=None,
+        audio_root=None,
     ):
         """Generate predictions on a set of samples
 
@@ -354,27 +549,24 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
-            return_invalid_samples: bool, if True, returns second argument, a set
-                containing file paths of samples that caused errors during preprocessing
+            return_invalid_samples: bool, if True, returns second argument, a dataframe
+                of samples that failed to preprocess, with an error column
                 [default: False]
             lightning_trainer_kwargs: dictionary of keyword args to pass to __call__,
                 which are then passed to lightning.Trainer.__init__
                 see lightning.Trainer documentation for options. [Default: None] passes no kwargs
             dataloader_kwargs: dictionary of keyword args to self.predict_dataloader()
+            audio_root: optional root directory for relative audio paths.
 
         Returns:
             df of post-activation_layer scores
             - if return_invalid_samples is True, returns (df,invalid_samples)
-            where invalid_samples is a set of file paths that failed to preprocess
+            where invalid_samples is a dataframe of samples that failed to preprocess
 
         Effects:
             If ``model_logger`` supports sample and prediction tables, it receives
             the input samples and top-scoring predictions. Invalid samples are
             written to ``invalid_samples_log`` when configured.
-
-            (2) unsafe sample logging
-            If unsafe_samples_log is not None, saves a list of all file paths that
-            failed to preprocess in unsafe_samples_log as a text file
 
         Note: if loading an audio file raises a PreprocessingError, the scores
             for that sample will be np.nan
@@ -383,6 +575,10 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
         # kwargs: if None, pass empty dictionary
         lightning_trainer_kwargs = lightning_trainer_kwargs or {}
         dataloader_kwargs = dataloader_kwargs or {}
+        if audio_root is None:
+            audio_root = dataloader_kwargs.get("audio_root")
+        else:
+            dataloader_kwargs["audio_root"] = audio_root
 
         # for convenience, convert str/pathlib.Path to list of length 1
         if isinstance(samples, (str, Path)):
@@ -399,12 +595,13 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
             batch_size=batch_size,
             num_workers=num_workers,
             raise_errors=raise_errors,
+            keep_invalid_samples=True,  # forward() gives these nan scores
             **dataloader_kwargs,
         )
 
         # check for matching class list
-        if len(dataloader.dataset.dataset.classes) > 0 and list(self.classes) != list(
-            dataloader.dataset.dataset.classes
+        if len(dataloader.dataset.classes) > 0 and list(self.classes) != list(
+            dataloader.dataset.classes
         ):
             warnings.warn(
                 "The columns of input samples df differ from `model.classes`."
@@ -412,25 +609,30 @@ class LightningSpectrogramModule(SpectrogramModule, L.LightningModule):
 
         ### Prediction/Inference ###
         # iterate dataloader and run inference (forward pass) to generate scores
-        trainer = L.Trainer(**lightning_trainer_kwargs)
-        pred_scores = torch.vstack(trainer.predict(self, dataloader))
+        if len(dataloader.dataset) == 0:
+            pred_scores = torch.empty((0, len(self.classes)))
+        else:
+            trainer = L.Trainer(**lightning_trainer_kwargs)
+            pred_scores = torch.vstack(trainer.predict(self, dataloader))
 
         ### Apply activation layer ###
         pred_scores = apply_activation_layer(pred_scores, activation_layer)
+        pred_scores = pred_scores.detach().cpu().numpy()
 
         # return DataFrame with same index/columns as prediction_dataset's df
-        df_index = dataloader.dataset.dataset.label_df.index
+        df_index = dataloader.dataset.label_df.index
         score_df = pd.DataFrame(index=df_index, data=pred_scores, columns=self.classes)
 
         # warn the user if there were invalid samples (failed to preprocess)
         # and log them to a file
-        invalid_samples = dataloader.dataset.report(log=invalid_samples_log)
+        invalid_samples = dataloader.report(log=invalid_samples_log)
 
         if self.model_logger is not None:
-            self.model_logger.log_samples(
-                "prediction_samples", dataloader.dataset.dataset
-            )
-            self.model_logger.log_predictions(score_df, self)
+            self.model_logger.log_samples("prediction_samples", dataloader.dataset)
+            if isinstance(self.model_logger, WandBLogger):
+                self.model_logger.log_predictions(score_df, self, audio_root=audio_root)
+            else:
+                self.model_logger.log_predictions(score_df, self)
 
         if return_invalid_samples:
             return score_df, invalid_samples

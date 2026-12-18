@@ -110,6 +110,19 @@ def test_file_logger_writes_training_config(tmp_path):
     }
 
 
+def test_model_logger_alias_is_consistent():
+    model = cnn.CNN(
+        architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
+    )
+    logger = FileLogger("unused.log")
+
+    assert model.logger is model.model_logger is None
+    model.model_logger = logger
+    assert model.logger is logger
+    model.logger = None
+    assert model.model_logger is None
+
+
 @pytest.fixture()
 def model_save_path(request, tmp_path):
     """Fixture providing a temporary model save path with proper cleanup.
@@ -293,6 +306,36 @@ def test_save_load(model_save_path):
     assert are_state_dicts_close(m.network.state_dict(), m2.network.state_dict())
 
 
+def test_unpickled_save_skips_deepcopy_and_preserves_live_logger_and_hooks(
+    model_save_path, tmp_path, monkeypatch
+):
+    model = cnn.CNN(
+        architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
+    )
+    logger = FileLogger(tmp_path / "training.log")
+    model.logger = logger
+    forward_hook = model.network.register_forward_hook(
+        lambda module, inputs, output: None
+    )
+    parameter_hook = next(model.network.parameters()).register_hook(
+        lambda gradient: gradient
+    )
+
+    original_deepcopy = cnn.copy.deepcopy
+
+    def fail_model_deepcopy(value, *args, **kwargs):
+        if hasattr(value, "network"):
+            pytest.fail("save(pickle=False) must not deep-copy the model")
+        return original_deepcopy(value, *args, **kwargs)
+
+    monkeypatch.setattr(cnn.copy, "deepcopy", fail_model_deepcopy)
+    model.save(model_save_path, pickle=False)
+
+    assert model.logger is model.model_logger is logger
+    assert forward_hook.id in model.network._forward_hooks
+    assert parameter_hook.id in next(model.network.parameters())._backward_hooks
+
+
 def test_save_drops_logger_without_mutating_original_hooks(model_save_path):
     model = cnn.CNN(
         architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
@@ -301,6 +344,9 @@ def test_save_drops_logger_without_mutating_original_hooks(model_save_path):
     model.logger = logger
     model._logger_operation_active = True
     handle = model.network.register_forward_hook(lambda module, inputs, output: None)
+    parameter_handle = next(model.network.parameters()).register_hook(
+        lambda gradient: gradient
+    )
     hook_registry = model.network._forward_hooks
 
     model.save(model_save_path, pickle=True)
@@ -309,10 +355,12 @@ def test_save_drops_logger_without_mutating_original_hooks(model_save_path):
     assert model._logger_operation_active is True
     assert model.network._forward_hooks is hook_registry
     assert handle.id in model.network._forward_hooks
+    assert parameter_handle.id in next(model.network.parameters())._backward_hooks
     loaded = cnn.load_model(model_save_path)
     assert loaded.logger is None
     assert not hasattr(loaded, "_logger_operation_active")
     assert not loaded.network._forward_hooks
+    assert not next(loaded.network.parameters())._backward_hooks
 
 
 def test_save_leaves_hooks_unchanged_when_copy_fails(model_save_path, monkeypatch):
@@ -453,6 +501,53 @@ def test_base_logger_lifecycle_for_train_and_predict(train_df, temp_model_dir):
     assert any("progress" in metrics and step == 0 for metrics, step in logger.metrics)
 
 
+def test_train_uses_logger_log_interval_and_keeps_legacy_alias(
+    train_df, temp_model_dir
+):
+    model = cnn.CNN(
+        architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
+    )
+    logger = _RecordingLogger()
+    logger.log_interval = 2
+    model.logger = logger
+    model.train(
+        train_df,
+        steps=3,
+        validation_interval=10,
+        save_path=temp_model_dir,
+        batch_size=2,
+        progress_bar=False,
+        invalid_samples_log=None,
+    )
+
+    loss_steps = [step for metrics, step in logger.metrics if "loss" in metrics]
+    assert loss_steps == [0, 2]
+
+    legacy_model = cnn.CNN(
+        architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
+    )
+    legacy_logger = _RecordingLogger()
+    legacy_logger.log_interval = 10
+    legacy_model.logger = legacy_logger
+    with pytest.warns(
+        DeprecationWarning, match=r"train\(log_interval=\.\.\.\) is deprecated"
+    ):
+        legacy_model.train(
+            train_df,
+            steps=2,
+            validation_interval=10,
+            save_path=temp_model_dir,
+            batch_size=2,
+            log_interval=1,
+            progress_bar=False,
+            invalid_samples_log=None,
+        )
+    legacy_loss_steps = [
+        step for metrics, step in legacy_logger.metrics if "loss" in metrics
+    ]
+    assert legacy_loss_steps == [0, 1]
+
+
 def test_logger_finish_when_train_raises(train_df):
     class FailingLogger(_RecordingLogger):
         def log_metrics(self, metrics, step=None, **kwargs):
@@ -571,6 +666,57 @@ def test_logger_lifecycle_cleans_state_when_setup_fails():
     model = Model()
     with pytest.raises(RuntimeError, match="setup failed"):
         model.train()
+    assert model.model_logger.events == [("finish", "train")]
+    assert not hasattr(model, "_logger_operation_active")
+
+
+def test_legacy_wandb_session_alias_runs_logger_lifecycle():
+    logger = _RecordingLogger()
+
+    class Model:
+        model_logger = None
+
+        @os_logging.logger_lifecycle("train")
+        def train(self, wandb_session=None):
+            return self.model_logger
+
+    model = Model()
+    with pytest.warns(DeprecationWarning, match="wandb_session is deprecated"):
+        assert model.train(wandb_session=logger) is logger
+
+    assert logger.events == [("setup", "train"), ("finish", "train")]
+
+
+def test_logger_lifecycle_preserves_keyboard_interrupt_and_recovers():
+    class FailingFinish(_RecordingLogger):
+        fail_finish = True
+
+        def finish(self, model=None, stage=None, **kwargs):
+            super().finish(model=model, stage=stage, **kwargs)
+            if self.fail_finish:
+                self.fail_finish = False
+                raise ConnectionResetError("cleanup connection reset")
+
+    logger = FailingFinish()
+
+    class Model:
+        model_logger = logger
+
+        @os_logging.logger_lifecycle("train")
+        def train(self, interrupt=False):
+            if interrupt:
+                raise KeyboardInterrupt("interrupted")
+            return "recovered"
+
+    model = Model()
+    with pytest.raises(KeyboardInterrupt, match="interrupted") as error:
+        model.train(interrupt=True)
+    notes = getattr(error.value, "__notes__", [])
+    if notes:
+        assert any("ConnectionResetError" in note for note in notes)
+    assert not hasattr(model, "_logger_operation_active")
+
+    assert model.train() == "recovered"
     assert not hasattr(model, "_logger_operation_active")
 
 
@@ -581,8 +727,8 @@ def test_wandb_watch_hooks_are_removed_after_training(
         def __init__(self):
             self.values = []
 
-        def update(self, values):
-            self.values.append(values)
+        def update(self, values, **kwargs):
+            self.values.append((values, kwargs))
 
     class Run:
         def __init__(self):
@@ -627,6 +773,12 @@ def test_wandb_watch_hooks_are_removed_after_training(
     )
 
     assert run.watched and run.unwatched == [model.network]
+    assert all(
+        options == {"allow_val_change": True} for _, options in run.config.values
+    )
+    configs = [values for values, _ in run.config.values]
+    assert any("lr_scheduler_params" in config for config in configs)
+    assert all("lr_sheculer_params" not in config for config in configs)
     assert run.metrics
     assert all(
         set(module._forward_hooks)
@@ -671,7 +823,7 @@ def test_wandb_watch_hooks_are_removed_after_training(
 def test_wandb_watch_hooks_are_removed_when_setup_fails(train_df):
     class Run:
         def __init__(self):
-            self.config = types.SimpleNamespace(update=lambda values: None)
+            self.config = types.SimpleNamespace(update=lambda values, **kwargs: None)
 
         def log(self, metrics, **kwargs):
             pass
@@ -682,7 +834,7 @@ def test_wandb_watch_hooks_are_removed_when_setup_fails(train_df):
             raise RuntimeError("watch failed")
 
         def unwatch(self, network):
-            pass
+            raise ConnectionResetError("cleanup connection reset")
 
     model = cnn.CNN(
         architecture="resnet18", classes=[0, 1], sample_duration=5.0, sample_rate=22050
@@ -693,8 +845,12 @@ def test_wandb_watch_hooks_are_removed_when_setup_fails(train_df):
     logger = WandBLogger(Run())
     model.logger = logger
 
-    with pytest.raises(RuntimeError, match="watch failed"):
+    with pytest.raises(RuntimeError, match="watch failed") as error:
         model.train(train_df, train_df, steps=1, progress_bar=False)
+
+    notes = getattr(error.value, "__notes__", [])
+    if notes:
+        assert any("ConnectionResetError" in note for note in notes)
 
     assert set(model.network._forward_hooks) == {preexisting_hook.id}
     assert all(
@@ -705,7 +861,7 @@ def test_wandb_watch_hooks_are_removed_when_setup_fails(train_df):
     assert not logger._watch_requested
 
 
-def test_wandb_logger_handles_integer_class_names(monkeypatch):
+def test_wandb_logger_handles_integer_class_names(monkeypatch, tmp_path):
     class Run:
         def __init__(self):
             self.records = []
@@ -717,14 +873,127 @@ def test_wandb_logger_handles_integer_class_names(monkeypatch):
         classes = [0]
         preprocessor = SpectrogramPreprocessor(sample_duration=1.0, sample_rate=22050)
 
+    created_datasets = []
+
+    class AudioDataset:
+        def __init__(self, samples, preprocessor, audio_root=None, **kwargs):
+            created_datasets.append(audio_root)
+
+    monkeypatch.setattr("opensoundscape.ml.datasets.AudioFileDataset", AudioDataset)
+
     monkeypatch.setattr(os_logging, "wandb_table", lambda *args, **kwargs: "table")
     run = Run()
     logger = WandBLogger(run)
     scores = pd.DataFrame({0: [0.9]}, index=["tests/audio/silence_10s.mp3"])
 
-    logger.log_predictions(scores, Model())
+    logger.log_predictions(scores, Model(), audio_root=tmp_path)
 
     assert run.records[0][0] == {"Top_scoring_0": "table"}
+    assert created_datasets == [tmp_path]
+
+
+def test_cnn_audio_root_reaches_training_and_prediction_tables(
+    train_df, temp_model_dir, monkeypatch
+):
+    relative_df = train_df.copy()
+    relative_df.index = ["silence_10s.mp3"] * len(relative_df)
+    table_roots = []
+
+    class Run:
+        config = types.SimpleNamespace(update=lambda values, **kwargs: None)
+
+        def log(self, values, **kwargs):
+            pass
+
+    monkeypatch.setattr(
+        os_logging,
+        "wandb_table",
+        lambda dataset, **kwargs: table_roots.append(dataset.audio_root) or "table",
+    )
+    model = cnn.CNN(
+        architecture="resnet18", classes=[0, 1], sample_duration=1.0, sample_rate=22050
+    )
+    model.logger = WandBLogger(Run(), watch_freq=None, gradcam=False, log_interval=1)
+
+    model.train(
+        relative_df,
+        relative_df,
+        audio_root="tests/audio",
+        save_path=temp_model_dir,
+        steps=1,
+        batch_size=2,
+        num_workers=0,
+        progress_bar=False,
+        invalid_samples_log=None,
+        reload_best_at_end=False,
+    )
+    model.predict(
+        relative_df,
+        audio_root="tests/audio",
+        batch_size=2,
+        progress_bar=False,
+        invalid_samples_log=None,
+    )
+
+    assert len(table_roots) >= 6
+    assert all(root == "tests/audio" for root in table_roots)
+
+
+def test_keyboard_interrupt_offline_run_can_retrain_same_model(
+    train_df, temp_model_dir, tmp_path, monkeypatch
+):
+    import wandb
+
+    run = wandb.init(mode="offline", reinit=True, dir=str(tmp_path))
+    try:
+        model = cnn.CNN(
+            architecture="resnet18",
+            classes=[0, 1],
+            sample_duration=5.0,
+            sample_rate=22050,
+        )
+        logger = WandBLogger(run, watch_freq=None, gradcam=False, log_interval=1)
+        model.logger = logger
+        original_training_step = model.training_step
+        calls = 0
+
+        def interrupt_once(batch, step):
+            nonlocal calls
+            if calls == 0:
+                calls += 1
+                raise KeyboardInterrupt("simulated notebook interrupt")
+            return original_training_step(batch, step)
+
+        monkeypatch.setattr(model, "training_step", interrupt_once)
+        with pytest.raises(KeyboardInterrupt, match="simulated notebook interrupt"):
+            model.train(
+                train_df,
+                train_df,
+                steps=1,
+                batch_size=2,
+                save_path=temp_model_dir,
+                progress_bar=False,
+                invalid_samples_log=None,
+            )
+
+        assert not hasattr(model, "_logger_operation_active")
+        first_run_step = run.step
+        monkeypatch.setattr(model, "training_step", original_training_step)
+        model.train(
+            train_df,
+            train_df,
+            steps=1,
+            batch_size=2,
+            save_path=temp_model_dir,
+            progress_bar=False,
+            invalid_samples_log=None,
+        )
+
+        assert model.logger is logger
+        assert not hasattr(model, "_logger_operation_active")
+        assert run.step > first_run_step
+    finally:
+        run.finish()
 
 
 onnx_deps = pytest.mark.skipif(
@@ -1331,7 +1600,7 @@ def test_predict_missing_file_with_dataloader_workers(missing_file_df, test_df):
         len(scores) == 3
     )  # should have one row with nan values for the invalid sample
     assert np.all([score != score for score in scores.iloc[2].values])
-    # assert len(invalid_samples) == 1 # doesn't work with multiprocessing mode
+    assert len(invalid_samples) == 1
 
 
 def test_predict_wrong_input_error(test_df):
@@ -2025,8 +2294,6 @@ def test_batch_forward_returns_requested_targets():
     )
     sample1.data = torch.randn(1, 224, 224)
     sample2.data = torch.randn(1, 224, 224)
-    sample1.is_alternative = False
-    sample2.is_alternative = False
 
     outs = model.batch_forward(
         [sample1, sample2], targets=[-1, model.network.layer4], avgpool=False
@@ -2036,14 +2303,8 @@ def test_batch_forward_returns_requested_targets():
     assert np.shape(outs[model.network.layer4]) == (2, 512, 7, 7)
 
 
-def test_call_masks_invalid_alternative_samples():
-    """Verify __call__() masks outputs to NaN for invalid/alternative samples.
-
-    When the preprocessing pipeline fails on a sample, it returns a placeholder
-    (alternative) sample. The model's __call__ method should detect these invalid
-    samples (via is_alternative attribute) and mask their outputs to NaN, preventing
-    them from being used in downstream processing or metrics calculations.
-    """
+def test_call_returns_nan_for_invalid_samples():
+    """__call__() should give nan outputs for samples that failed to preprocess"""
     model = cnn.SpectrogramClassifier(
         architecture="resnet18",
         classes=[0, 1],
@@ -2067,9 +2328,7 @@ def test_call_masks_invalid_alternative_samples():
         labels=labels,
     )
     sample1.data = torch.randn(1, 224, 224)
-    sample2.data = torch.randn(1, 224, 224)
-    sample1.is_alternative = False
-    sample2.is_alternative = True
+    sample2.data = None  # indicates failed preprocessing
 
     dataloader = torch.utils.data.DataLoader(
         [sample1, sample2], batch_size=2, collate_fn=identity
@@ -2353,7 +2612,7 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
 
     class FakeDataset(torch.utils.data.Dataset):
         def __init__(self, label_df):
-            self.dataset = types.SimpleNamespace(label_df=label_df)
+            self.label_df = label_df
             self._samples = [
                 types.SimpleNamespace(
                     source="tests/audio/silence_10s.mp3", start_time=0.0, duration=1.0
@@ -2368,9 +2627,6 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
 
         def __getitem__(self, idx):
             return self._samples[idx]
-
-        def report(self, log=None):
-            return pd.DataFrame(columns=["file", "start_time", "end_time", "error"])
 
     class FakeDB:
         def __init__(self):
@@ -2455,9 +2711,12 @@ def test_embed_to_hoplite_db_inserts_embeddings_and_commits(monkeypatch):
         ),
     )
 
-    model.predict_dataloader = lambda *args, **kwargs: torch.utils.data.DataLoader(
+    dataloader = torch.utils.data.DataLoader(
         FakeDataset(label_df), batch_size=1, collate_fn=identity
     )
+    # like SafeAudioDataloader.report()
+    dataloader.report = lambda log=None: pd.DataFrame(columns=["error"])
+    model.predict_dataloader = lambda *args, **kwargs: dataloader
     model._check_or_get_default_embedding_layer = lambda target_layer=None: "fake_layer"
     model.batch_forward = lambda batch_samples, targets, avgpool=True: {
         "fake_layer": np.ones((len(batch_samples), 2), dtype=np.float32)

@@ -220,9 +220,6 @@ class Audio:
         the desired clip is in the audio. For mp3 files, access time grows
         linearly with time since the beginning of the file.
 
-        This function relies on librosa.load(), which supports wav natively but
-        requires ffmpeg for mp3 support.
-
         Args:
             path (str, Path): path to an audio file
             sample_rate (int, None): resample audio with value and resample_type,
@@ -311,7 +308,7 @@ class Audio:
         return cls(samples, sample_rate, resample_type=resample_type)
 
     @classmethod
-    def from_url(cls, url, sample_rate=None, resample_type="kaiser_fast"):
+    def from_url(cls, url, sample_rate=None, resample_type=DEFAULT_RESAMPLE_TYPE):
         """Read audio file from URL
 
         Download audio from a URL and create an Audio object
@@ -322,7 +319,7 @@ class Audio:
             url: Location to download the file from
             sample_rate: The final sampling rate of Audio object [default: None]
                 - if None, retains original sample rate
-            resample_type: The librosa method to do resampling [default: "kaiser_fast"]
+            resample_type: The librosa method to do resampling [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
 
         Returns:
             Audio object
@@ -347,14 +344,16 @@ class Audio:
         return cls(samples, sample_rate, resample_type=resample_type)
 
     @classmethod
-    def from_xc(cls, xc_recording, sample_rate=None, resample_type="kaiser_fast"):
+    def from_xc(
+        cls, xc_recording, sample_rate=None, resample_type=DEFAULT_RESAMPLE_TYPE
+    ):
         """Download xeno-canto recording and create Audio object
 
         Args:
             xc_recording: xeno-canto recording ID, e.g. 380406
             sample_rate: The final sampling rate of Audio object [default: None]
                 - if None, retains original sample rate
-            resample_type: The librosa method to do resampling [default: "kaiser_fast"]
+            resample_type: The librosa method to do resampling [default: DEFAULT_RESAMPLE_TYPE ("soxr_hq")]
 
         Returns:
             Audio object
@@ -1363,6 +1362,8 @@ def load_channels_as_audio(
         additional field: "channel"="1 of 3" for first of 3 channels
     """
     path = str(path)  # Pathlib path can have dependency issues - use string
+    if not Path(path).exists():
+        raise FileNotFoundError(path)
 
     ## Load Metadata ##
     if metadata:
@@ -1932,9 +1933,6 @@ def _audio_from_file_handler(
     the desired clip is in the audio. For mp3 files, access time grows
     linearly with time since the beginning of the file.
 
-    This function relies on librosa.load(), which supports wav natively but
-    requires ffmpeg for mp3 support.
-
     Args:
         path (str, Path): path to an audio file
         sample_rate (int, None): resample audio with value and resample_type,
@@ -1985,6 +1983,8 @@ def _audio_from_file_handler(
     assert out_of_bounds_mode in ["raise", "warn", "ignore"]
 
     path = str(path)  # Pathlib path can have dependency issues - use string
+    if not Path(path).exists():
+        raise FileNotFoundError(path)
 
     ## Load Metadata ##
     if load_metadata:
@@ -2025,36 +2025,51 @@ def _audio_from_file_handler(
 
     ## Load samples ##
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        samples, sr = librosa.load(
-            path,
-            sr=sample_rate,
-            res_type=resample_type,
-            mono=to_mono,
-            offset=offset,
-            duration=duration,
-            dtype=None,
-        )
-        # temporary workaround for soundfile issue #349
-        # which causes empty sample array if loading float32 from mp3:
-        # pass dtype=None, then change it afterwards
-        samples = samples.astype(dtype)
+    # Clamp before seeking: backends differ in whether an out-of-range seek
+    # returns an empty array or raises an implementation-specific exception.
+    # Timestamp-based negative offsets mean "before this recording", never
+    # Python-style offsets from its end.
+    if start_timestamp is not None:
+        offset = max(offset, 0)
+    try:
+        info = soundfile.info(path)
+    except RuntimeError:
+        # Preserve librosa's audioread fallback for formats libsndfile cannot read.
+        info = None
+    if info is not None and offset >= info.duration:
+        sr = sample_rate or info.samplerate
+        shape = (0,) if to_mono else (info.channels, 0)
+        samples = np.empty(shape, dtype=dtype)
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            samples, sr = librosa.load(
+                path,
+                sr=sample_rate,
+                res_type=resample_type,
+                mono=to_mono,
+                offset=offset,
+                duration=duration,
+                dtype=None,
+            )
+            # Work around soundfile issue #349 for float32 MP3 decoding.
+            samples = samples.astype(dtype)
 
     # out of bounds warning/exception user if no samples or too short
-    if len(samples) == 0:
+    n_samples = samples.shape[-1]
+    if n_samples == 0:
         error_msg = "audio object has zero samples"
         if out_of_bounds_mode == "raise":
             raise AudioOutOfBoundsError(error_msg)
         elif out_of_bounds_mode == "warn":
             warnings.warn(error_msg)
-    elif duration is not None and len(samples) < np.floor(duration * sr):
+    elif duration is not None and n_samples < np.floor(duration * sr):
         if offset < 0:
             error_msg = "requested time period begins before start of recording"
         else:
             error_msg = (
                 f"Audio object is shorter than requested duration: "
-                f"{len(samples)/sr} sec instead of {duration} sec"
+                f"{n_samples/sr} sec instead of {duration} sec"
             )
         if out_of_bounds_mode == "raise":
             raise AudioOutOfBoundsError(error_msg)
@@ -2065,10 +2080,10 @@ def _audio_from_file_handler(
     if metadata is not None:
         # update the duration because we may have only loaded
         # a piece of the entire audio file.
-        metadata["duration"] = len(samples) / sr
+        metadata["duration"] = n_samples / sr
 
         # we sum to mono when we load with librosa
-        metadata["channels"] = 1
+        metadata["channels"] = 1 if to_mono or samples.ndim == 1 else samples.shape[0]
 
         # update the sample rate in metadata
         metadata["samplerate"] = sr
@@ -2168,9 +2183,6 @@ class MultiChannelAudio(Audio):
         This will efficiently read sections of a .wav file regardless of where
         the desired clip is in the audio. For mp3 files, access time grows
         linearly with time since the beginning of the file.
-
-        This function relies on librosa.load(), which supports wav natively but
-        requires ffmpeg for mp3 support.
 
         Args:
             path (str, Path): path to an audio file

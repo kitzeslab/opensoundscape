@@ -5,7 +5,6 @@ import torch.nn as nn
 
 from opensoundscape.ml.export import SequentialModelExporter, to_onnx_program
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

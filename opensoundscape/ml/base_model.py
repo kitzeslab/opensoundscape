@@ -8,7 +8,11 @@ import pandas as pd
 from torchmetrics import Accuracy
 
 import opensoundscape
-from opensoundscape.ml.dataloaders import SafeAudioDataloader, collate_audio_samples
+from opensoundscape.ml.dataloaders import (
+    SafeAudioDataloader,
+    collate_audio_samples,
+    filter_to_valid,
+)
 from opensoundscape.ml.loss import BCEWithLogitsLoss_hot
 from opensoundscape.preprocess.preprocessors import BasePreprocessor
 from opensoundscape.utils import identity
@@ -27,8 +31,6 @@ class BaseModule:
 
         self.name = "BaseModule"
         self.opensoundscape_version = opensoundscape.__version__
-
-        # TODO: set up logging of hyperparameters to arbitary logger
 
         # model characteristics # TODO: maybe group into self.training_state dictionary
         self.scheduler = None
@@ -141,6 +143,13 @@ class BaseModule:
         Effects:
             logs metrics and loss to the current logger
         """
+        # Lightning mode: batches include samples that failed to preprocess
+        samples, _ = filter_to_valid(samples)
+        if len(samples) == 0:
+            # None tells Lightning to skip this batch. Lightning raises an error if using
+            # multiple devices, since the other devices would wait for this one
+            return None
+
         batch_tensors, batch_labels = collate_audio_samples(samples)
         batch_tensors = batch_tensors.to(self.device)
         batch_labels = batch_labels.to(self.device)
@@ -249,7 +258,10 @@ class BaseModule:
             self.optimizer = None
         if restart_scheduler:
             self.scheduler = None
-            self.lr_scheduler_step = -1
+            if getattr(self, "lightning_mode", False):
+                self._opso_lr_scheduler_step = -1
+            else:
+                self.lr_scheduler_step = -1
 
         # create optimizer, if it doesn't exist yet
         # self.optimizer_params dictionary has "class" and "kwargs" keys
@@ -306,7 +318,15 @@ class BaseModule:
         # which determines the starting point of the learning rate schedule
         # (-1 restarts the lr schedule from the initial lr)
         args = self.lr_scheduler_params["kwargs"].copy()
-        args.update({"last_epoch": self.lr_scheduler_step})
+        args.update(
+            {
+                "last_epoch": (
+                    self._opso_lr_scheduler_step
+                    if getattr(self, "lightning_mode", False)
+                    else self.lr_scheduler_step
+                )
+            }
+        )
         scheduler = self.lr_scheduler_params["class"](optimizer, **args)
 
         if self.scheduler is not None:
@@ -328,6 +348,11 @@ class BaseModule:
         """currently only used for lightning
 
         not used by SpectrogramClassifier"""
+        # batches include samples that failed to preprocess
+        samples, _ = filter_to_valid(samples)
+        if len(samples) == 0:
+            return None  # skip this batch
+
         batch_tensors, batch_labels = collate_audio_samples(samples)
         batch_tensors = batch_tensors.to(self.device)
         batch_labels = batch_labels.to(self.device)
@@ -387,7 +412,7 @@ class BaseModule:
             shuffle=True,  # SHUFFLE SAMPLES because we are training
             # use pin_memory=True when loading files on CPU and training on CUDA GPU
             pin_memory=self._should_pin_memory(),
-            invalid_sample_behavior="raise" if raise_errors else "substitute",
+            raise_errors=raise_errors,
             collate_fn=collate_fn,
             **kwargs,
         )
@@ -414,7 +439,7 @@ class BaseModule:
             shuffle=False,  # keep original order
             pin_memory=self._should_pin_memory(),
             collate_fn=collate_fn,
-            invalid_sample_behavior="raise" if raise_errors else "placeholder",
+            raise_errors=raise_errors,
             **kwargs,
         )
 

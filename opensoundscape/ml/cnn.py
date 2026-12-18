@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import warnings
+from typing import Any
 from pathlib import Path
 from time import time
 
@@ -23,12 +24,22 @@ from torchmetrics.classification import (
 from tqdm.autonotebook import tqdm
 
 import opensoundscape
-from opensoundscape.logging import logger_lifecycle
+from opensoundscape.logging import (
+    BaseLogger,
+    WandBLogger,
+    _clear_model_hooks,
+    _validate_log_interval,
+    logger_lifecycle,
+)
 from opensoundscape.ml import cnn_architectures, shallow_classifier
 from opensoundscape.ml.base_model import BaseModule
 from opensoundscape.ml.cam import CAM
-from opensoundscape.ml.dataloaders import collate_audio_samples
 from opensoundscape.ml.datasets import AudioFileDataset
+from opensoundscape.ml.dataloaders import (
+    SafeAudioDataloader,
+    collate_audio_samples,
+    filter_to_valid,
+)
 from opensoundscape.ml.loss import (
     BCEWithLogitsLoss_hot,
     CrossEntropyLoss_hot,
@@ -48,7 +59,7 @@ from opensoundscape.preprocess.preprocessors import (
 )
 from opensoundscape.vector_database import _check_or_set_model_id, _require_hoplite
 
-MODEL_CLS_DICT = dict()
+MODEL_CLS_DICT: dict[str, type] = dict()
 
 
 def list_model_classes():
@@ -103,6 +114,27 @@ def get_channel_dim(model):
         raise ChannelDimCheckError(
             "Couldn't access .in_channels or .in_features of first layer"
         )
+
+
+def _insert_nan_rows(values, is_valid):
+    """insert rows of nan in an array of outputs, for samples that failed to preprocess
+
+    Args:
+        values: array of outputs for valid samples; first dimension is samples
+        is_valid: list of bool for all samples. The number of True values is len(values)
+
+    Returns:
+        array with len(is_valid) rows: rows of `values` where is_valid is True, otherwise nan
+    """
+    if all(is_valid):
+        return values
+    # integers can't represent nan, so use float if necessary
+    dtype = np.result_type(values.dtype, np.float16)
+    # create an array of the same shape as values, but with rows for all samples and filled with nan
+    outputs = np.full((len(is_valid), *values.shape[1:]), np.nan, dtype=dtype)
+    # fill in the valid rows with the actual values
+    outputs[np.array(is_valid)] = values
+    return outputs
 
 
 class SpectrogramModule(BaseModule):
@@ -245,16 +277,16 @@ class SpectrogramModule(BaseModule):
         """if True, compute and log per-class metrics during training/validation"""
 
     @property
-    def model_logger(self):
+    def model_logger(self) -> BaseLogger | None:
         """OpenSoundscape logger used by shared model operations.
 
         Lightning models keep this separate from ``LightningModule.logger``,
         which is reserved for the Trainer's own logger.
         """
-        return self._model_logger
+        return getattr(self, "_model_logger", None)
 
     @model_logger.setter
-    def model_logger(self, logger):
+    def model_logger(self, logger: BaseLogger | None) -> None:
         self._model_logger = logger
 
     def change_classifier(self, new_classifier, classes=None):
@@ -554,12 +586,12 @@ class SpectrogramClassifier(SpectrogramModule):
     name = "SpectrogramClassifier"
 
     @property
-    def logger(self):
+    def logger(self) -> BaseLogger | None:
         """Logger alias retained for the pure-PyTorch model API."""
         return self.model_logger
 
     @logger.setter
-    def logger(self, logger):
+    def logger(self, logger: BaseLogger | None) -> None:
         self.model_logger = logger
 
     def __init__(
@@ -651,7 +683,6 @@ class SpectrogramClassifier(SpectrogramModule):
 
             lr_scheduler_params: (dict) with "class" and "kwargs" for class.__init__(**kwargs)
             use_amp: (bool) if True, uses automatic mixed precision for training
-            (dict) settings for logging to Weights and Biases
 
             score_metric: (str) name of the metric for overall evaluation - one of the keys in
             self.torch_metrics
@@ -770,6 +801,8 @@ class SpectrogramClassifier(SpectrogramModule):
         progress_bar=True,
         audio_root=None,
         output_size_warning=1e9,
+        *,
+        wandb_session=None,
         **dataloader_kwargs,
     ):
         """Generate predictions on a set of samples
@@ -808,8 +841,9 @@ class SpectrogramClassifier(SpectrogramModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
-            return_invalid_samples: bool, if True, returns second argument, a set
-                containing file paths of samples that caused errors during preprocessing
+            wandb_session: deprecated compatibility alias for the model logger.
+            return_invalid_samples: bool, if True, returns second argument, a dataframe
+                of samples that failed to preprocess, with an error column
                 [default: False]
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             audio_root: optionally pass a root directory (pathlib.Path or str)
@@ -824,15 +858,13 @@ class SpectrogramClassifier(SpectrogramModule):
         Returns:
             df of post-activation_layer scores
             - if return_invalid_samples is True, returns (df,invalid_samples)
-            where invalid_samples is a set of file paths that failed to preprocess
+            where invalid_samples is a dataframe of samples that failed to preprocess
 
         Effects:
             If ``self.logger`` is set, it receives batch progress metrics and
             any sample tables supported by that logger.
 
-            (2) unsafe sample logging
-            If unsafe_samples_log is not None, saves a list of all file paths that
-            failed to preprocess in unsafe_samples_log as a text file
+            Invalid samples are written to ``invalid_samples_log`` when configured.
 
         Note: if loading an audio file raises a PreprocessingError, the scores
             for that sample will be np.nan
@@ -861,7 +893,7 @@ class SpectrogramClassifier(SpectrogramModule):
         # check size of output
         _warn_output_size(dataloader, len(self.classes), output_size_warning)
 
-        logger = getattr(self, "logger", None)
+        logger = self.model_logger
         if logger is not None:
             logger.update_config(
                 dict(
@@ -871,7 +903,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 )
             )
 
-            logger.log_samples("Peprocessed_samples", dataloader.dataset.dataset)
+            logger.log_samples("Peprocessed_samples", dataloader.dataset)
 
         ### Prediction/Inference ###
         # iterate dataloader and run inference (forward pass) to generate scores
@@ -885,15 +917,18 @@ class SpectrogramClassifier(SpectrogramModule):
         pred_scores = apply_activation_layer(pred_scores, activation_layer)
 
         # return DataFrame with same index/columns as prediction_dataset's df
-        df_index = dataloader.dataset.dataset.label_df.index
+        df_index = dataloader.dataset.label_df.index
         score_df = pd.DataFrame(index=df_index, data=pred_scores, columns=self.classes)
 
         # warn the user if there were invalid samples (failed to preprocess)
         # and log them to a file
-        invalid_samples = dataloader.dataset.report(log=invalid_samples_log)
+        invalid_samples = dataloader.report(log=invalid_samples_log)
 
         if logger is not None:
-            logger.log_predictions(score_df, self)
+            if isinstance(logger, WandBLogger):
+                logger.log_predictions(score_df, self, audio_root=audio_root)
+            else:
+                logger.log_predictions(score_df, self)
 
         if return_invalid_samples:
             return score_df, invalid_samples
@@ -924,9 +959,9 @@ class SpectrogramClassifier(SpectrogramModule):
                 (Note: default class is SafeAudioDataloader)
 
         Returns:
-            a list of AudioSample objects
-            - if return_invalid_samples is True, returns second value: list of paths to
-            samples that failed to preprocess
+            a list of AudioSample objects (does not include samples that failed to preprocess)
+            - if return_invalid_samples is True, returns second value: dataframe of
+            samples that failed to preprocess, with column "error"
 
         Example:
         ```
@@ -953,7 +988,7 @@ class SpectrogramClassifier(SpectrogramModule):
         for batch in dataloader:
             generated_samples.extend(batch)
         # get & log list of any sampls that failed to preprocess
-        invalid_samples = dataloader.dataset.report(log=invalid_samples_log)
+        invalid_samples = dataloader.report(log=invalid_samples_log)
 
         if return_invalid_samples:
             return generated_samples, invalid_samples
@@ -993,17 +1028,29 @@ class SpectrogramClassifier(SpectrogramModule):
             scores = torch.as_tensor(scores, dtype=torch.float32).to(self.device)
 
             # check for invalid label values outside range of [0,1]
-            assert (
-                targets.max() <= 1 and targets.min() >= 0
-            ), "Labels must in range [0,1], but found values outside range"
+            if targets.numel() > 0:
+                assert (
+                    targets.max() <= 1 and targets.min() >= 0
+                ), "Labels must in range [0,1], but found values outside range"
 
             # remove all samples with NaN for a prediction
             targets = targets[~torch.isnan(scores).any(dim=1), :]
             scores = scores[~torch.isnan(scores).any(dim=1), :]
 
             if len(scores) < 1:
-                warnings.warn("Recieved empty list of predictions (or all nan)")
-                return np.nan, np.nan
+                warnings.warn("Received no valid predictions; metrics are NaN")
+                metrics = {name: np.nan for name in self.torch_metrics}
+                if reset_metrics:
+                    for metric in self.torch_metrics.values():
+                        metric.reset()
+                if self.compute_per_class_metrics:
+                    metrics.update(
+                        {
+                            class_name: {"au_roc": np.nan, "avg_precision": np.nan}
+                            for class_name in self.classes
+                        }
+                    )
+                return metrics
 
             # map is failing with memory limit on MPS, use CPU instead
             # TODO: reconsider casting labels to int (support soft labels)
@@ -1109,8 +1156,13 @@ class SpectrogramClassifier(SpectrogramModule):
         # if validation_df index is file paths, we need to generate clip-df with labels
         # to evaluate the scores. Easiest to do this with self.predict_dataloader()
         dl = self.predict_dataloader(validation_df, **kwargs)
-        val_labels = dl.dataset.dataset.label_df.values
-        return self.eval(val_labels, validation_scores.values)
+        val_labels = dl.dataset.label_df.values
+
+        # don't evaluate on samples that failed to preprocess, which have nan scores
+        is_valid = ~np.isnan(validation_scores.values).any(axis=1)
+        if not is_valid.any():
+            raise ValueError("All validation samples failed to preprocess")
+        return self.eval(val_labels[is_valid], validation_scores.values[is_valid])
 
     @logger_lifecycle("train")
     def train(
@@ -1122,7 +1174,7 @@ class SpectrogramClassifier(SpectrogramModule):
         num_workers=0,
         save_path=".",
         save_interval=-1,  # save weights every n steps
-        log_interval=50,  # print metrics every n steps
+        log_interval=None,
         validation_interval=100,  # compute validation metrics every n steps
         reset_optimizer=False,
         restart_scheduler=False,
@@ -1131,6 +1183,8 @@ class SpectrogramClassifier(SpectrogramModule):
         progress_bar=True,
         audio_root=None,
         reload_best_at_end=True,
+        *,
+        wandb_session=None,
         **dataloader_kwargs,
     ):
         """train the model on samples from train_dataset
@@ -1143,7 +1197,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 a dataframe of files and labels for training the model
                 - either has index `file` or multi-index (file,start_time,end_time)
             validation_df:
-                a dataframe of files and labels for evaluating the model
+                a nonempty dataframe of files and labels for evaluating the model
                 [default: None means no validation is performed]
             steps:
                 number of steps (ie batches or updates) to train the model for
@@ -1162,7 +1216,8 @@ class SpectrogramClassifier(SpectrogramModule):
                 [default:-1] means only save best.model and last.model
                 in addition to other saved steps.
             log_interval:
-                interval in batches to print training loss/metrics
+                deprecated compatibility alias for ``self.model_logger.log_interval``.
+                Prefer configuring the logger directly.
             validation_interval:
                 interval in steps to test the model on the validation set
                 Note that model will only update it's best score and save best.model
@@ -1180,6 +1235,7 @@ class SpectrogramClassifier(SpectrogramModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
+            wandb_session: deprecated compatibility alias for the model logger.
             audio_root: optionally pass a root directory (pathlib.Path or str)
                 - `audio_root` is prepended to each file path
                 - if None (default), samples must contain full paths to files
@@ -1211,19 +1267,28 @@ class SpectrogramClassifier(SpectrogramModule):
         ## Initialization ##
 
         # Initialize attributes
-        self.log_interval = log_interval
+        if log_interval is None:
+            log_interval = getattr(self.model_logger, "log_interval", 50)
+        else:
+            warnings.warn(
+                "train(log_interval=...) is deprecated; set model.logger.log_interval instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        self.log_interval = _validate_log_interval(log_interval)
         self.save_interval = save_interval
         self.save_path = save_path
 
-        logger = getattr(self, "logger", None)
+        logger = self.model_logger
         if logger is not None:
             logger.update_config(
                 dict(
                     steps=steps,
                     batch_size=batch_size,
                     num_workers=num_workers,
-                    lr_sheculer_params=self.lr_scheduler_params,
+                    lr_scheduler_params=self.lr_scheduler_params,
                     optimizer_params=self.optimizer_params,
+                    log_interval=self.log_interval,
                     model_save_path=Path(save_path).resolve(),
                 )
             )
@@ -1231,13 +1296,19 @@ class SpectrogramClassifier(SpectrogramModule):
             logger.log_samples(
                 "training_samples",
                 AudioFileDataset(
-                    train_df, self.preprocessor, bypass_augmentations=False
+                    train_df,
+                    self.preprocessor,
+                    audio_root=audio_root,
+                    bypass_augmentations=False,
                 ),
             )
             logger.log_samples(
                 "training_samples_no_aug",
                 AudioFileDataset(
-                    train_df, self.preprocessor, bypass_augmentations=True
+                    train_df,
+                    self.preprocessor,
+                    audio_root=audio_root,
+                    bypass_augmentations=True,
                 ),
             )
             if validation_df is not None:
@@ -1246,6 +1317,7 @@ class SpectrogramClassifier(SpectrogramModule):
                     AudioFileDataset(
                         validation_df,
                         self.preprocessor,
+                        audio_root=audio_root,
                         bypass_augmentations=True,
                     ),
                 )
@@ -1346,6 +1418,8 @@ class SpectrogramClassifier(SpectrogramModule):
                     )
                 else:
                     # Get overall score from training metrics if no validation_df given
+                    if self.current_step not in self.train_metrics:
+                        self.train_metrics[self.current_step] = self.eval()
                     score = self.train_metrics[self.current_step][self.score_metric]
 
                 stop_early = self._check_early_stopping(score, step)
@@ -1412,7 +1486,7 @@ class SpectrogramClassifier(SpectrogramModule):
         )
 
         # warn the user if there were invalid samples (samples that failed to preprocess)
-        invalid_samples = train_loader.dataset.report(log=invalid_samples_log)
+        invalid_samples = train_loader.report(log=invalid_samples_log)
         self._log(
             f"{len(invalid_samples)} of {len(train_df)} total training "
             f"samples failed to preprocess",
@@ -1487,34 +1561,17 @@ class SpectrogramClassifier(SpectrogramModule):
         """
         os.makedirs(Path(path).parent, exist_ok=True)
 
-        # Detach runtime logger state before copying; hook removal then affects
-        # only the copy and cannot disturb the live model or its callback handles.
-        model_copy = copy.copy(self)
-        model_copy.model_logger = None
-        model_copy.__dict__.pop("_logger_operation_active", None)
-        model_copy = copy.deepcopy(model_copy)
-        if not save_hooks:
-            from collections import OrderedDict
-
-            hook_attributes = (
-                "_forward_hooks",
-                "_forward_pre_hooks",
-                "_backward_hooks",
-                "_backward_pre_hooks",
-                "_forward_hooks_with_kwargs",
-                "_forward_pre_hooks_with_kwargs",
-                "_forward_hooks_always_called",
-            )
-            for module in model_copy.network.modules():
-                for attribute in hook_attributes:
-                    hooks = getattr(module, attribute, None)
-                    if isinstance(hooks, dict):
-                        setattr(module, attribute, OrderedDict())
-                for parameter in module.parameters(recurse=False):
-                    if isinstance(parameter._backward_hooks, dict):
-                        parameter._backward_hooks = OrderedDict()
-
         if pickle:
+            # The pickled copy must not retain a live logger, trainer lifecycle,
+            # or W&B hooks. The shallow copy is detached before deep-copying so
+            # callback objects are not copied from the caller's logger.
+            model_copy = copy.copy(self)
+            model_copy.model_logger = None
+            model_copy.__dict__.pop("_logger_operation_active", None)
+            model_copy = copy.deepcopy(model_copy)
+            if not save_hooks:
+                _clear_model_hooks(model_copy)
+
             # save a pickled model object; may not work across environments / opso versions
             try:
                 torch.save(model_copy, path)
@@ -1524,6 +1581,7 @@ class SpectrogramClassifier(SpectrogramModule):
                     object."""
                 if error == "warn":
                     warnings.warn(msg)
+                    self.save(path, save_hooks=save_hooks, pickle=False, error="raise")
                 elif error == "ignore":
                     return
                 else:  # raise or any other value
@@ -1544,8 +1602,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 or self.network.constructor_name
                 not in cnn_architectures.ARCH_DICT.keys()
             ):
-                warnings.warn(
-                    """
+                warnings.warn("""
                     This architecture is not listed in opensoundscape.ml.cnn_architectures.ARCH_DICT.
                     It will not be available for loading after saving the model with .save() (unless using pickle=True). 
                     To make it re-loadable, define a function that generates the architecture from arguments: (n_classes, n_channels) 
@@ -1555,8 +1612,7 @@ class SpectrogramClassifier(SpectrogramModule):
                     to avoid this warning and ensure it is reloaded correctly by opensoundscape.CNN.load().
 
                     See opensoundscape.ml.cnn_architectures module for examples of constructor functions
-                    """
-                )
+                    """)
 
             # save dictionary of separate components
             # better for cross-version compatability
@@ -1642,6 +1698,8 @@ class SpectrogramClassifier(SpectrogramModule):
         progress_bar=True,
         targets=None,
         avgpool_intermediates=True,
+        *,
+        wandb_session=None,
     ):
         """Run inference on a dataloader, generating scores for each sample
 
@@ -1649,9 +1707,13 @@ class SpectrogramClassifier(SpectrogramModule):
 
         The dataloader should provide lists of AudioSample objects when iterated.
 
+        Samples that fail to preprocess are not passed to batch_forward(), and have nan
+        values in the output, so that outputs have one row for each sample in the dataset.
+
         Args:
             dataloader: DataLoader object to create samples, e.g. from .predict_dataloader()
                 Note: expects list of AudioSample objects, not (tensors, labels)
+            wandb_session: deprecated compatibility alias for the model logger.
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             targets: list of layers to return outputs from. Default [None] will return final outputs
                 with key self.class_outputs_key
@@ -1681,25 +1743,32 @@ class SpectrogramClassifier(SpectrogramModule):
 
         # initialize outputs dictionary
         targets = [] if targets is None else targets
-        outs = {k: [] for k in targets}
+        outs: dict[Any, Any] = {k: [] for k in targets}
 
-        # disable gradient updates during inference
+        # by default, SafeAudioDataloader drops samples that fail to preprocess. Here, we opt
+        # in to receiving them because we return a row of output for every sample
+        if isinstance(dataloader, SafeAudioDataloader):
+            batches = dataloader._iter_with_invalid()
+        else:
+            batches = dataloader
 
-        for i, batch_samples in enumerate(tqdm(dataloader, disable=not progress_bar)):
+        is_valid = []  # for each sample, was it successfully preprocessed?
+
+        for i, batch in enumerate(
+            tqdm(batches, total=len(dataloader), disable=not progress_bar)
+        ):
+            batch_samples, batch_valid_mask = filter_to_valid(batch)
+            is_valid.extend(batch_valid_mask)
+            if len(batch_samples) == 0:
+                continue  # all samples in the batch failed to preprocess
             batch_outs = self.batch_forward(
                 batch_samples,
                 targets=targets,
                 avgpool=avgpool_intermediates,
             )
-            invalid_sample_mask = [s.is_alternative for s in batch_samples]
             # process and store outputs from batch
             # TODO: subset to desired target outputs?
             for k, v in batch_outs.items():
-                # mask outputs for any invalid samples (samples that failed in preprocessing)
-                # with np.nan, since the returned values don't correspond to the sample
-                # (the preprocessor instead returned a placeholder value for the sample)
-                # first dimension of v corresponds to batch dimension, all others to output shape
-                v[invalid_sample_mask, ...] = np.nan
                 outs[k].append(v)  # store outputs for this batch
             self._log_metrics(
                 {
@@ -1710,10 +1779,15 @@ class SpectrogramClassifier(SpectrogramModule):
                 step=i,
             )
 
-        # aggregate across all batches
-        if len(list(outs.values())[0]) > 0:
-            for k in outs.keys():
-                outs[k] = np.vstack(outs[k])
+        # aggregate across all batches, adding rows of nan for samples that failed to preprocess
+        if len(is_valid) > 0:
+            for k, values in outs.items():
+                if any(is_valid):
+                    outs[k] = _insert_nan_rows(np.vstack(values), is_valid)
+                else:
+                    # all samples failed. We only know the output shape for class outputs
+                    n_cols = len(self.classes) if k == self.class_outputs_key else 0
+                    outs[k] = np.full((len(is_valid), n_cols), np.nan)
         return outs
 
     @logger_lifecycle("predict")
@@ -1732,6 +1806,8 @@ class SpectrogramClassifier(SpectrogramModule):
         overflow_mode="warn",
         embedding_dim=None,
         strict_matching=False,
+        *,
+        wandb_session=None,
         **dataloader_kwargs,
     ):
         """Run inference on a dataloader, saving 1D outputs of target_layer to a hoplite database
@@ -1762,6 +1838,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 have a default target layer. See pytorch_grad_cam docs for suggestions.
                 Note: if multiple layers are provided, the activations are merged across
                     layers (rather than returning separate activations per layer)
+            wandb_session: deprecated compatibility alias for the model logger.
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             audio_root: the root directory for relative paths to audio files
             embedding_exists_mode: str, behavior when an embedding already exists for a given
@@ -1845,7 +1922,7 @@ class SpectrogramClassifier(SpectrogramModule):
         # this function modifies the sample dataframe in place to remove existing samples
         _handle_existing_windows(
             db=db,
-            clips=dataloader.dataset.dataset.label_df,
+            clips=dataloader.dataset.label_df,
             embedding_exists_mode=embedding_exists_mode,
             deployment_id=deployment_id if strict_matching else None,
             project=project if strict_matching else None,
@@ -1855,16 +1932,16 @@ class SpectrogramClassifier(SpectrogramModule):
             # all samples already have embeddings, nothing to do
             print("all samples already have embeddings in the database")
             return db, {
-                "preprocessing_failures": dataloader.dataset.report(),
+                "preprocessing_failures": dataloader.report(),
                 "insertion_failures": pd.DataFrame(
                     columns=["file", "start_time", "end_time", "reason"]
                 ),
                 "window_id": [],
-                "embedded_samples": dataloader.dataset.dataset.label_df,
+                "embedded_samples": dataloader.dataset.label_df,
             }
         else:
             print(
-                f"embedding {len(dataloader.dataset.dataset.label_df)} new windows to database"
+                f"embedding {len(dataloader.dataset.label_df)} new windows to database"
             )
 
         # check current files in db;
@@ -1951,9 +2028,9 @@ class SpectrogramClassifier(SpectrogramModule):
         return (
             db,
             {
-                "embedded_samples": dataloader.dataset.dataset.label_df,
+                "embedded_samples": dataloader.dataset.label_df,
                 "window_id": window_ids,
-                "preprocessing_failures": dataloader.dataset.report(),
+                "preprocessing_failures": dataloader.report(),
                 "insertion_failures": insertion_failures,
             },
         )
@@ -2012,6 +2089,16 @@ class SpectrogramClassifier(SpectrogramModule):
         print(
             f"performing similarity search for each of {embeddings.shape[0]} query samples"
         )
+        # can't search for queries that failed to preprocess, which have nan embeddings
+        failed = embeddings.isna().all(axis=1)
+        if failed.any():
+            warnings.warn(
+                f"{failed.sum()} query samples failed to preprocess and will have no results"
+            )
+            embeddings = embeddings[~failed]
+            if len(embeddings) == 0:
+                raise ValueError("All query samples failed to preprocess")
+
         compiled_search_results = []
         for (qfile, qstart_time, qend_time), emb in embeddings.iterrows():
             search_results = similarity_search_hoplite_db(
@@ -2104,7 +2191,7 @@ class SpectrogramClassifier(SpectrogramModule):
         dataloader = self.predict_dataloader(
             samples, batch_size=batch_size, num_workers=num_workers, **dataloader_kwargs
         )
-        dataloader.dataset.dataset.bypass_augmentations = bypass_augmentations
+        dataloader.dataset.bypass_augmentations = bypass_augmentations
 
         # move network to device
         self.network.to(self.device)
@@ -2121,7 +2208,7 @@ class SpectrogramClassifier(SpectrogramModule):
         backward_times = []
 
         # profile preprocessing steps for one sample
-        first_sample = dataloader.dataset.dataset.label_df.iloc[0]
+        first_sample = dataloader.dataset.label_df.iloc[0]
         sample = self.preprocessor.forward(
             first_sample, profile=True, bypass_augmentations=bypass_augmentations
         )
@@ -2218,11 +2305,12 @@ class SpectrogramClassifier(SpectrogramModule):
                 [default: None]
             **kwargs are passed to SafeAudioDataloader
                 (incl: batch_size, num_workers, split_file_into_clips, bypass_augmentations,
-                invalid_sample_behavior, overlap_fraction, final_clip, other DataLoader args)
+                raise_errors, overlap_fraction, final_clip, other DataLoader args)
 
         Returns:
             a list of AudioSample objects with .cam attribute, an instance of the CAM class (
             visualize with `sample.cam.plot()`). See the CAM class for more details
+            (does not include samples that failed to preprocess)
 
         See pytorch_grad_cam documentation for references to the source of each method.
         """
@@ -2545,7 +2633,7 @@ class SpectrogramClassifier(SpectrogramModule):
         if return_dfs:
             # put embeddings in DataFrame with multi-index like .predict()
             embeddings = pd.DataFrame(
-                data=embeddings, index=dataloader.dataset.dataset.label_df.index
+                data=embeddings, index=dataloader.dataset.label_df.index
             )
 
         if return_preds:
@@ -2553,7 +2641,7 @@ class SpectrogramClassifier(SpectrogramModule):
             if return_dfs:
                 # put predictions in a DataFrame with same index as embeddings
                 preds = pd.DataFrame(
-                    data=preds, index=dataloader.dataset.dataset.label_df.index
+                    data=preds, index=dataloader.dataset.label_df.index
                 )
             return embeddings, preds
         return embeddings

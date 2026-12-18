@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # only update dependencies declared directly in pyproject.toml
+    allow:
+      - dependency-type: "direct"
+    # raise the version floor in pyproject.toml rather than only a lockfile
+    versioning-strategy: "increase"
+    # one combined PR per run instead of one PR per package
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"

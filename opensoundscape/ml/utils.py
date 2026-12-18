@@ -17,10 +17,21 @@ def _infinite_dataloader(dataloader):
 
     Returns:
         an infinite iterator over the DataLoader
+
+    Raises:
+        RuntimeError if the dataloader does not provide any batches, rather than looping
+        forever, for example if every sample fails to preprocess
     """
     while True:
+        is_empty = True
         for batch in dataloader:
+            is_empty = False
             yield batch
+        if is_empty:
+            raise RuntimeError(
+                "The dataloader did not provide any batches. All samples may have failed to "
+                "preprocess. Use raise_errors=True to see the error."
+            )
 
 
 def cas_dataloader(dataset, batch_size, num_workers):

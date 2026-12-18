@@ -346,8 +346,10 @@ def overlay(
 
             # update the labels with new classes
             if update_labels and len(overlay_sample.labels) > 0:
-                # update labels as union of both files' labels
-                sample.labels.values[:] = np.logical_or(
+                # pandas Copy-on-Write can expose read-only NumPy views. Own the
+                # labels before updating so the source dataframe stays unchanged.
+                sample.labels = sample.labels.copy()
+                sample.labels.iloc[:] = np.logical_or(
                     sample.labels.values, overlay_sample.labels.values
                 ).astype(np.float16)
 

@@ -2,11 +2,24 @@
 
 OpenSoundscape can be installed on Mac and Linux machines with Python >=3.10 using the pip command `pip install --upgrade opensoundscape`. We strongly recommend installing OpenSoundscape in a virtual environment to prevent dependency conflicts.
 
-Below are instructions for installation with two package managers:
+Below are instructions for installation with three package managers:
+* `uv`: a fast Python package and environment manager that can also download Python for you (recommended)
 * `conda`: Python and package management through Anaconda, a package manager popular among scientific programmers
 * `venv`: Python's included virtual environment manager, `venv`
 
 Feel free to use another virtual environment manager (e.g. `virtualenvwrapper`) if desired.
+
+## Installation via `uv`
+
+* Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if you don't already have it: `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv` on Mac)
+* Create a virtual environment (uv downloads a compatible Python if needed): `uv venv --python 3.12 ~/opensoundscape-env`
+* Activate the environment: `source ~/opensoundscape-env/bin/activate`
+* Install opensoundscape: `uv pip install --upgrade opensoundscape`
+* Deactivate the environment when you're done using it: `deactivate`
+
+Alternatively, to manage OpenSoundscape as a dependency of a uv project, run `uv init` followed by `uv add opensoundscape` in your project directory, and run code with `uv run`.
+
+Intel-chip Macs: newer PyTorch versions are not available via pip for Intel Macs; see the conda instructions below.
 
 ## Installation via Anaconda
 
@@ -44,4 +57,4 @@ Run the following commands in your bash terminal:
 * Once you are done with OpenSoundscape, deactivate the environment: `deactivate`
 * To use the environment again, you will have to refer to absolute path of the virtual environments folder. For instance, if I were on a Mac and created `.venv` inside a directory `/Users/MyFiles/Code` I would activate the virtual environment using: `source /Users/MyFiles/Code/.venv/opensoundscape/bin/activate`
 
-For some of our functions, you will need a version of `ffmpeg >= 0.4.1`. On Mac machines, `ffmpeg` can be installed via `brew`.
+For some of our functions, you may need a version of `ffmpeg >= 0.4.1`. On Mac machines, `ffmpeg` can be installed via `brew`.

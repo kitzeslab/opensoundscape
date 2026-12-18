@@ -752,6 +752,20 @@ def augmented_embed(
     return x_train, y_train
 
 
+def _drop_nan_embeddings(x, y, name):
+    """drop samples with nan embeddings (samples that failed to preprocess) from tensors x, y
+
+    Raises ValueError if all samples failed. `name` describes the samples in the error message
+    """
+    is_valid = ~torch.isnan(x).flatten(start_dim=1).any(dim=1)
+    # if all samples failed, embed() might not know the embedding size and return 0 columns
+    if len(x) > 0 and (x.numel() == 0 or not is_valid.any()):
+        raise ValueError(f"All {name} samples failed to preprocess")
+    if not is_valid.all():
+        warnings.warn(f"dropping {(~is_valid).sum()} samples that failed to preprocess")
+    return x[is_valid], y[is_valid]
+
+
 def fit_classifier_on_embeddings(
     embedding_model,
     classifier_model,
@@ -854,6 +868,11 @@ def fit_classifier_on_embeddings(
         # note that MPS framework doesn't support float64, use float32 instead
         x_val = torch.as_tensor(x_val, dtype=torch.float32, device=device)
         y_val = torch.as_tensor(y_val, dtype=torch.float32, device=device)
+
+    # don't use samples that failed to preprocess, which have nan embeddings
+    x_train, y_train = _drop_nan_embeddings(x_train, y_train, "training")
+    if x_val is not None:
+        x_val, y_val = _drop_nan_embeddings(x_val, y_val, "validation")
 
     print("Fitting the classifier")
     metrics = fit(
