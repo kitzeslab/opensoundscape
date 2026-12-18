@@ -4828,7 +4828,7 @@ requires-dist = [
     { name = "torchaudio", specifier = ">=2.8.0" },
     { name = "torchvision", specifier = ">=0.15.1" },
     { name = "tqdm", specifier = ">=4.67.3" },
-    { name = "wandb", specifier = ">=0.17.0" },
+    { name = "wandb", specifier = ">=0.17.2" },
 ]
 provides-extras = ["all", "grad-cam", "hoplite", "onnx", "tensorflow", "viz"]
 

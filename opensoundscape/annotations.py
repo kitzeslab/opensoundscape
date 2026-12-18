@@ -122,6 +122,17 @@ class BoxedAnnotations:
             set(df.columns) - set(self._standard_cols)
         )
         self.df = df.reindex(columns=ordered_cols)
+        # Keep scalar labels and a stable missing-label representation across
+        # pandas object/string dtypes (pandas 3 infers strings with NaN).
+        labels = self.df["annotation"]
+        if isinstance(labels.dtype, pd.StringDtype):
+            self.df["annotation"] = labels.astype(object).where(labels.notna(), None)
+        else:
+            self.df["annotation"] = pd.Series(
+                [None if label is pd.NA else label for label in labels],
+                index=labels.index,
+                dtype=object,
+            )
 
     def __repr__(self):
         return self.df.__repr__()
@@ -343,9 +354,14 @@ class BoxedAnnotations:
             # if the dataframes have different columns, we fill missing columns with nan values
             # and keep all unique columns
             all_annotations_df = pd.concat(all_file_dfs).reset_index(drop=True)
-
         else:
             all_annotations_df = pd.DataFrame(columns=cls._required_cols)
+
+        # CSV missing annotations use NaN; retain that established representation
+        # instead of letting the constructor infer a nullable string column.
+        all_annotations_df["annotation"] = all_annotations_df["annotation"].astype(
+            object
+        )
 
         return cls(
             df=all_annotations_df,
@@ -722,7 +738,10 @@ class BoxedAnnotations:
             new BoxedAnnotations object containing only annotations in `classes`
         """
         df = self.df.copy()  # avoid modifying df of original object
-        df = df[df["annotation"].apply(lambda x: x in classes)]
+        mask = df["annotation"].isin(classes)
+        if any(pd.isna(label) for label in classes):
+            mask |= df["annotation"].isna()
+        df = df[mask]
         # keep the same lists of annotation_files and audio_files
         return self._spawn(df=df)
 
@@ -1241,10 +1260,14 @@ class BoxedAnnotations:
         )
 
         ## apply conversions ##
-        df["annotation"] = [
-            conversion_table[k] if k in conversion_table else k
-            for k in df["annotation"]
-        ]
+        df["annotation"] = pd.Series(
+            [
+                conversion_table[k] if k in conversion_table else k
+                for k in df["annotation"]
+            ],
+            index=df.index,
+            dtype=object,
+        )
 
         return self._spawn(df=df)
 

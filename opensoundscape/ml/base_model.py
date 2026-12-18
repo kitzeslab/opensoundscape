@@ -4,6 +4,7 @@ import warnings
 from pathlib import Path
 
 import torch
+import pandas as pd
 from torchmetrics import Accuracy
 
 import opensoundscape
@@ -30,8 +31,6 @@ class BaseModule:
 
         self.name = "BaseModule"
         self.opensoundscape_version = opensoundscape.__version__
-
-        # TODO: set up logging of hyperparameters to arbitary logger
 
         # model characteristics # TODO: maybe group into self.training_state dictionary
         self.scheduler = None
@@ -259,7 +258,10 @@ class BaseModule:
             self.optimizer = None
         if restart_scheduler:
             self.scheduler = None
-            self.lr_scheduler_step = -1
+            if getattr(self, "lightning_mode", False):
+                self._opso_lr_scheduler_step = -1
+            else:
+                self.lr_scheduler_step = -1
 
         # create optimizer, if it doesn't exist yet
         # self.optimizer_params dictionary has "class" and "kwargs" keys
@@ -316,7 +318,15 @@ class BaseModule:
         # which determines the starting point of the learning rate schedule
         # (-1 restarts the lr schedule from the initial lr)
         args = self.lr_scheduler_params["kwargs"].copy()
-        args.update({"last_epoch": self.lr_scheduler_step})
+        args.update(
+            {
+                "last_epoch": (
+                    self._opso_lr_scheduler_step
+                    if getattr(self, "lightning_mode", False)
+                    else self.lr_scheduler_step
+                )
+            }
+        )
         scheduler = self.lr_scheduler_params["class"](optimizer, **args)
 
         if self.scheduler is not None:
@@ -420,6 +430,8 @@ class BaseModule:
         # for convenience, convert str/pathlib.Path to list of length 1
         if isinstance(samples, (str, Path)):
             samples = [samples]
+        elif isinstance(samples, (pd.Index, pd.api.extensions.ExtensionArray)):
+            samples = list(samples)
 
         return self.inference_dataloader_cls(
             samples=samples,

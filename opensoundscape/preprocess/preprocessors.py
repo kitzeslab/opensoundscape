@@ -185,7 +185,7 @@ class BasePreprocessor:
         # create AudioSample from input path
         sample = self._generate_sample(sample)
         if trace:
-            sample.trace = pd.Series(index=self.pipeline.index, dtype=str)
+            sample.trace = pd.Series(index=self.pipeline.index, dtype=object)
 
         if profile:
             sample.runtime = pd.Series(index=self.pipeline.index)

@@ -903,7 +903,8 @@ def test_from_raven_files(raven_file):
 
 def test_from_raven_files_pathlib(raven_file):
     ba = BoxedAnnotations.from_raven_files([Path(raven_file)], None, [Path("path1")])
-    assert str(ba.annotation_files[0]) == raven_file
+    assert isinstance(ba.annotation_files[0], Path)
+    assert ba.annotation_files[0] == Path(raven_file)
 
 
 def test_from_raven_files_one_path(raven_file):
@@ -912,7 +913,8 @@ def test_from_raven_files_one_path(raven_file):
     assert ba.annotation_files[0] == raven_file
     assert len(ba.annotation_files) == 1
     ba = BoxedAnnotations.from_raven_files(Path(raven_file), None, ["path1"])
-    assert str(ba.annotation_files[0]) == raven_file
+    assert isinstance(ba.annotation_files[0], Path)
+    assert ba.annotation_files[0] == Path(raven_file)
     assert len(ba.annotation_files) == 1
 
 

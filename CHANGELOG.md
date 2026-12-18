@@ -9,6 +9,21 @@ Entries for v0.13.2 and earlier were backfilled (in condensed form) from the
 [GitHub releases](https://github.com/kitzeslab/opensoundscape/releases); see those pages for
 complete notes and lists of merged pull requests.
 
+## Unreleased
+
+### Added
+
+- Generic model logging through `BaseLogger`, `FileLogger`, and `WandBLogger`.
+  Configure `CNN.logger` or `LightningSpectrogramModule.model_logger` to record
+  messages, metrics, configuration, and supported sample tables.
+
+### Fixed
+
+- Preserve relative audio paths, W&B history ordering, and logger state after
+  interrupted training. Preserve user hooks when saving and cleaning up models.
+- Keep logger metric frequency independent of training evaluation frequency.
+- Require W&B 0.17.2 or later for compatibility with NumPy 2.
+
 ## [v0.13.5]
 
 ### Changed

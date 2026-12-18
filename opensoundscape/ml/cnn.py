@@ -7,44 +7,14 @@ import copy
 import json
 import os
 import warnings
+from typing import Any
 from pathlib import Path
 from time import time
-from packaging import version
 
 import numpy as np
 import pandas as pd
-import os
-import copy
-
-import os
-import copy
-
 import torch
-from tqdm.autonotebook import tqdm
-
-import opensoundscape
-from opensoundscape.ml import cnn_architectures
-from opensoundscape.ml.utils import (
-    apply_activation_layer,
-    check_labels,
-    _version_mismatch_warn,
-    _infinite_dataloader,
-)
-from opensoundscape.preprocess.preprocessors import (
-    SpectrogramPreprocessor,
-    preprocessor_from_dict,
-)
-from opensoundscape.preprocess import io
-from opensoundscape.ml.datasets import AudioFileDataset
-from opensoundscape.ml.dataloaders import (
-    SafeAudioDataloader,
-    collate_audio_samples,
-    filter_to_valid,
-)
-from opensoundscape.logging import wandb_table
-from opensoundscape.ml import shallow_classifier
-from opensoundscape.ml.cam import CAM
-import torch
+from packaging import version
 from torchmetrics.classification import (
     MulticlassAUROC,
     MulticlassAveragePrecision,
@@ -54,17 +24,29 @@ from torchmetrics.classification import (
 from tqdm.autonotebook import tqdm
 
 import opensoundscape
-from opensoundscape.logging import wandb_table
+from opensoundscape.logging import (
+    BaseLogger,
+    WandBLogger,
+    _clear_model_hooks,
+    _validate_log_interval,
+    logger_lifecycle,
+)
 from opensoundscape.ml import cnn_architectures, shallow_classifier
 from opensoundscape.ml.base_model import BaseModule
 from opensoundscape.ml.cam import CAM
 from opensoundscape.ml.datasets import AudioFileDataset
+from opensoundscape.ml.dataloaders import (
+    SafeAudioDataloader,
+    collate_audio_samples,
+    filter_to_valid,
+)
 from opensoundscape.ml.loss import (
     BCEWithLogitsLoss_hot,
     CrossEntropyLoss_hot,
     ResampleLoss,
 )
 from opensoundscape.ml.utils import (
+    _infinite_dataloader,
     _version_mismatch_warn,
     _warn_output_size,
     apply_activation_layer,
@@ -77,7 +59,7 @@ from opensoundscape.preprocess.preprocessors import (
 )
 from opensoundscape.vector_database import _check_or_set_model_id, _require_hoplite
 
-MODEL_CLS_DICT = dict()
+MODEL_CLS_DICT: dict[str, type] = dict()
 
 
 def list_model_classes():
@@ -197,6 +179,7 @@ class SpectrogramModule(BaseModule):
                     width, height, channels, sample_rate, sample_shape, overlay_df
         """
         super().__init__()
+        self._model_logger = None
         # don't allow ['file', 'start_time', 'end_time'] as class names since these are reserved for parsing samples dataframes
         if any(col in classes for col in ["file", "start_time", "end_time"]):
             raise ValueError(
@@ -290,22 +273,21 @@ class SpectrogramModule(BaseModule):
         # for single and multi-target classification
         # User can add/remove metrics as desired.
         self._init_torch_metrics()
-
-        ### Logging ###
-        self.wandb_logging = dict(
-            n_preview_samples=8,  # before train/predict, log n random samples
-            top_samples_classes=None,  # specify list of classes to see top samples from
-            n_top_samples=3,  # after prediction, log n top scoring samples per class
-            # logs histograms of params & grads every n batches;
-            watch_freq=10,  # use  None for no logging of params & grads
-            gradcam=True,  # if True, logs GradCAMs for top scoring samples during predict()
-            # log the model graph to wandb - seems to cause issues when attempting to
-            # continue training the model, so True is not recommended
-            log_graph=False,
-        )
-
         self.compute_per_class_metrics = True
         """if True, compute and log per-class metrics during training/validation"""
+
+    @property
+    def model_logger(self) -> BaseLogger | None:
+        """OpenSoundscape logger used by shared model operations.
+
+        Lightning models keep this separate from ``LightningModule.logger``,
+        which is reserved for the Trainer's own logger.
+        """
+        return getattr(self, "_model_logger", None)
+
+    @model_logger.setter
+    def model_logger(self, logger: BaseLogger | None) -> None:
+        self._model_logger = logger
 
     def change_classifier(self, new_classifier, classes=None):
         """Replaces the classifier layer
@@ -439,9 +421,14 @@ class SpectrogramModule(BaseModule):
             self._init_torch_metrics()
             self.loss_fn = CrossEntropyLoss_hot() if st else BCEWithLogitsLoss_hot()
 
-    def _generate_wandb_config(self):
-        # create a dictionary of parameters to save for this run
-        wandb_config = dict(
+    def _generate_training_cfg_dict(self):
+        """Return model and training settings for a logger to record.
+
+        Returns:
+            A dictionary of architecture, preprocessing, device, class, and
+            optimizer settings.
+        """
+        config = dict(
             architecture=io.build_name(self.network),
             sample_duration=self.preprocessor.sample_duration,
             cuda_device_count=torch.cuda.device_count(),
@@ -451,25 +438,25 @@ class SpectrogramModule(BaseModule):
             opensoundscape_version=self.opensoundscape_version,
         )
         if "weight_decay" in self.optimizer_params:
-            wandb_config["l2_regularization"] = self.optimizer_params["weight_decay"]
+            config["l2_regularization"] = self.optimizer_params["weight_decay"]
         else:
-            wandb_config["l2_regularization"] = "n/a"
+            config["l2_regularization"] = "n/a"
 
         if "lr" in self.optimizer_params:
-            wandb_config["learning_rate"] = self.optimizer_params["lr"]
+            config["learning_rate"] = self.optimizer_params["lr"]
         else:
-            wandb_config["learning_rate"] = "n/a"
+            config["learning_rate"] = "n/a"
 
         try:
-            wandb_config["sample_shape"] = [
+            config["sample_shape"] = [
                 self.preprocessor.height,
                 self.preprocessor.width,
                 self.preprocessor.channels,
             ]
-        except:
-            wandb_config["sample_shape"] = "n/a"
+        except AttributeError:
+            config["sample_shape"] = "n/a"
 
-        return wandb_config
+        return config
 
     def _init_torch_metrics(self):
         if self.single_target:
@@ -598,6 +585,15 @@ class SpectrogramClassifier(SpectrogramModule):
 
     name = "SpectrogramClassifier"
 
+    @property
+    def logger(self) -> BaseLogger | None:
+        """Logger alias retained for the pure-PyTorch model API."""
+        return self.model_logger
+
+    @logger.setter
+    def logger(self, logger: BaseLogger | None) -> None:
+        self.model_logger = logger
+
     def __init__(
         self,
         architecture,
@@ -686,8 +682,7 @@ class SpectrogramClassifier(SpectrogramModule):
             optimizer_params: (dict) with "class" and "kwargs" keys for class.__init__(**kwargs)
 
             lr_scheduler_params: (dict) with "class" and "kwargs" for class.__init__(**kwargs)
-            use_amp: (bool) if True, uses automatic mixed precision for training wandb_logging:
-            (dict) settings for logging to Weights and Biases
+            use_amp: (bool) if True, uses automatic mixed precision for training
 
             score_metric: (str) name of the metric for overall evaluation - one of the keys in
             self.torch_metrics
@@ -778,7 +773,17 @@ class SpectrogramClassifier(SpectrogramModule):
                 logfile.write(txt + "\n")
         if self.verbose >= level:
             print(txt)
+        if self.model_logger is not None and (
+            self.logging_level >= level or self.verbose >= level
+        ):
+            self.model_logger.log(txt)
 
+    def _log_metrics(self, metrics, step=None, **kwargs):
+        logger = self.model_logger
+        if logger is not None:
+            logger.log_metrics(metrics, step=step, **kwargs)
+
+    @logger_lifecycle("predict")
     def predict(
         self,
         samples,
@@ -792,11 +797,12 @@ class SpectrogramClassifier(SpectrogramModule):
         bypass_augmentations=True,
         invalid_samples_log=None,
         raise_errors=False,
-        wandb_session=None,
         return_invalid_samples=False,
         progress_bar=True,
         audio_root=None,
         output_size_warning=1e9,
+        *,
+        wandb_session=None,
         **dataloader_kwargs,
     ):
         """Generate predictions on a set of samples
@@ -835,12 +841,9 @@ class SpectrogramClassifier(SpectrogramModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
-            wandb_session: a wandb session to log to
-                - pass the value returned by wandb.init() to progress log to a
-                Weights and Biases run
-                - if None, does not log to wandb
-            return_invalid_samples: bool, if True, returns second value, a dataframe of
-                samples that caused errors during preprocessing, with column "error"
+            wandb_session: deprecated compatibility alias for the model logger.
+            return_invalid_samples: bool, if True, returns second argument, a dataframe
+                of samples that failed to preprocess, with an error column
                 [default: False]
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             audio_root: optionally pass a root directory (pathlib.Path or str)
@@ -858,17 +861,10 @@ class SpectrogramClassifier(SpectrogramModule):
             where invalid_samples is a dataframe of samples that failed to preprocess
 
         Effects:
-            (1) wandb logging
-            If wandb_session is provided, logs progress and samples to Weights
-            and Biases. A random set of samples is preprocessed and logged to
-            a table. Progress over all batches is logged. Afte prediction,
-            top scoring samples are logged.
-            Use self.wandb_logging dictionary to change the number of samples
-            logged or which classes have top-scoring samples logged.
+            If ``self.logger`` is set, it receives batch progress metrics and
+            any sample tables supported by that logger.
 
-            (2) unsafe sample logging
-            If unsafe_samples_log is not None, saves a list of all file paths that
-            failed to preprocess in unsafe_samples_log as a text file
+            Invalid samples are written to ``invalid_samples_log`` when configured.
 
         Note: if loading an audio file raises a PreprocessingError, the scores
             for that sample will be np.nan
@@ -897,13 +893,9 @@ class SpectrogramClassifier(SpectrogramModule):
         # check size of output
         _warn_output_size(dataloader, len(self.classes), output_size_warning)
 
-        # Initialize Weights and Biases (wandb) logging
-        if wandb_session is not None:
-            # update the run config with information about the model
-            wandb_session.config.update(self._generate_wandb_config())
-
-            # update the run config with prediction parameters
-            wandb_session.config.update(
+        logger = self.model_logger
+        if logger is not None:
+            logger.update_config(
                 dict(
                     batch_size=batch_size,
                     num_workers=num_workers,
@@ -911,21 +903,12 @@ class SpectrogramClassifier(SpectrogramModule):
                 )
             )
 
-            # Log a table of preprocessed samples to wandb
-            wandb_session.log(
-                {
-                    "Peprocessed_samples": wandb_table(
-                        dataloader.dataset,
-                        self.wandb_logging["n_preview_samples"],
-                    )
-                }
-            )
+            logger.log_samples("Peprocessed_samples", dataloader.dataset)
 
         ### Prediction/Inference ###
         # iterate dataloader and run inference (forward pass) to generate scores
         pred_scores = self(
             dataloader=dataloader,
-            wandb_session=wandb_session,
             progress_bar=progress_bar,
             targets=(self.class_outputs_key,),
         )[self.class_outputs_key]
@@ -941,31 +924,11 @@ class SpectrogramClassifier(SpectrogramModule):
         # and log them to a file
         invalid_samples = dataloader.report(log=invalid_samples_log)
 
-        # log top-scoring samples per class to wandb table
-        if wandb_session is not None:
-            classes_to_log = self.wandb_logging["top_samples_classes"]
-            if classes_to_log is None:  # pick the first few classes if none specified
-                classes_to_log = self.classes
-                if len(classes_to_log) > 5:  # don't accidentally log hundreds of tables
-                    classes_to_log = classes_to_log[0:5]
-
-            for i, c in enumerate(classes_to_log):
-                top_samples = score_df.nlargest(
-                    n=self.wandb_logging["n_top_samples"], columns=[c]
-                )
-                # note: the "labels" of these samples are actually prediction scores
-                dataset = AudioFileDataset(
-                    samples=top_samples,
-                    preprocessor=self.preprocessor,
-                    bypass_augmentations=True,
-                )
-                table = wandb_table(
-                    dataset=dataset,
-                    classes_to_extract=[c],
-                    drop_labels=True,
-                    gradcam_model=self if self.wandb_logging["gradcam"] else None,
-                )
-                wandb_session.log({f"Top_scoring_{c.replace(' ','_')}": table})
+        if logger is not None:
+            if isinstance(logger, WandBLogger):
+                logger.log_predictions(score_df, self, audio_root=audio_root)
+            else:
+                logger.log_predictions(score_df, self)
 
         if return_invalid_samples:
             return score_df, invalid_samples
@@ -1065,17 +1028,29 @@ class SpectrogramClassifier(SpectrogramModule):
             scores = torch.as_tensor(scores, dtype=torch.float32).to(self.device)
 
             # check for invalid label values outside range of [0,1]
-            assert (
-                targets.max() <= 1 and targets.min() >= 0
-            ), "Labels must in range [0,1], but found values outside range"
+            if targets.numel() > 0:
+                assert (
+                    targets.max() <= 1 and targets.min() >= 0
+                ), "Labels must in range [0,1], but found values outside range"
 
             # remove all samples with NaN for a prediction
             targets = targets[~torch.isnan(scores).any(dim=1), :]
             scores = scores[~torch.isnan(scores).any(dim=1), :]
 
             if len(scores) < 1:
-                warnings.warn("Recieved empty list of predictions (or all nan)")
-                return np.nan, np.nan
+                warnings.warn("Received no valid predictions; metrics are NaN")
+                metrics = {name: np.nan for name in self.torch_metrics}
+                if reset_metrics:
+                    for metric in self.torch_metrics.values():
+                        metric.reset()
+                if self.compute_per_class_metrics:
+                    metrics.update(
+                        {
+                            class_name: {"au_roc": np.nan, "avg_precision": np.nan}
+                            for class_name in self.classes
+                        }
+                    )
+                return metrics
 
             # map is failing with memory limit on MPS, use CPU instead
             # TODO: reconsider casting labels to int (support soft labels)
@@ -1189,38 +1164,7 @@ class SpectrogramClassifier(SpectrogramModule):
             raise ValueError("All validation samples failed to preprocess")
         return self.eval(val_labels[is_valid], validation_scores.values[is_valid])
 
-    def _generate_wandb_config(self):
-        # create a dictionary of parameters to save for this run
-        wandb_config = dict(
-            architecture=io.build_name(self.network),
-            sample_duration=self.preprocessor.sample_duration,
-            cuda_device_count=torch.cuda.device_count(),
-            mps_available=torch.backends.mps.is_available(),
-            classes=self.classes,
-            single_target=self.single_target,
-            opensoundscape_version=self.opensoundscape_version,
-        )
-        if "weight_decay" in self.optimizer_params:
-            wandb_config["l2_regularization"] = self.optimizer_params["weight_decay"]
-        else:
-            wandb_config["l2_regularization"] = "n/a"
-
-        if "lr" in self.optimizer_params:
-            wandb_config["learning_rate"] = self.optimizer_params["lr"]
-        else:
-            wandb_config["learning_rate"] = "n/a"
-
-        try:
-            wandb_config["sample_shape"] = [
-                self.preprocessor.height,
-                self.preprocessor.width,
-                self.preprocessor.channels,
-            ]
-        except:
-            wandb_config["sample_shape"] = "n/a"
-
-        return wandb_config
-
+    @logger_lifecycle("train")
     def train(
         self,
         train_df,
@@ -1230,16 +1174,17 @@ class SpectrogramClassifier(SpectrogramModule):
         num_workers=0,
         save_path=".",
         save_interval=-1,  # save weights every n steps
-        log_interval=50,  # print metrics every n steps
+        log_interval=None,
         validation_interval=100,  # compute validation metrics every n steps
         reset_optimizer=False,
         restart_scheduler=False,
         invalid_samples_log="./invalid_training_samples.log",
         raise_errors=False,
-        wandb_session=None,
         progress_bar=True,
         audio_root=None,
         reload_best_at_end=True,
+        *,
+        wandb_session=None,
         **dataloader_kwargs,
     ):
         """train the model on samples from train_dataset
@@ -1252,7 +1197,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 a dataframe of files and labels for training the model
                 - either has index `file` or multi-index (file,start_time,end_time)
             validation_df:
-                a dataframe of files and labels for evaluating the model
+                a nonempty dataframe of files and labels for evaluating the model
                 [default: None means no validation is performed]
             steps:
                 number of steps (ie batches or updates) to train the model for
@@ -1271,7 +1216,8 @@ class SpectrogramClassifier(SpectrogramModule):
                 [default:-1] means only save best.model and last.model
                 in addition to other saved steps.
             log_interval:
-                interval in batches to print training loss/metrics
+                deprecated compatibility alias for ``self.model_logger.log_interval``.
+                Prefer configuring the logger directly.
             validation_interval:
                 interval in steps to test the model on the validation set
                 Note that model will only update it's best score and save best.model
@@ -1289,19 +1235,7 @@ class SpectrogramClassifier(SpectrogramModule):
             raise_errors:
                 if True, raise errors when preprocessing fails
                 if False, just log the errors to unsafe_samples_log
-            wandb_session: a wandb session to log to
-                - pass the value returned by wandb.init() to progress log to a
-                Weights and Biases run
-                - if None, does not log to wandb
-                For example:
-                ```
-                import wandb
-                wandb.login(key=api_key) #find your api_key at https://wandb.ai/settings
-                session = wandb.init(enitity='mygroup',project='project1',name='first_run')
-                ...
-                model.train(...,wandb_session=session)
-                session.finish()
-                ```
+            wandb_session: deprecated compatibility alias for the model logger.
             audio_root: optionally pass a root directory (pathlib.Path or str)
                 - `audio_root` is prepended to each file path
                 - if None (default), samples must contain full paths to files
@@ -1311,12 +1245,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 Best model is determined by validation set's self.score_metric score
             **dataloader_kwargs: additional arguments passed to train_dataloader()
         Effects:
-            If wandb_session is provided, logs progress and samples to Weights
-            and Biases. A random set of training and validation samples
-            are preprocessed and logged to a table. Training progress, loss,
-            and metrics are also logged.
-            Use self.wandb_logging dictionary to change the number of samples
-            logged.
+            If ``self.logger`` is set, it receives training and validation metrics.
         """
 
         ### Input Validation ###
@@ -1338,67 +1267,59 @@ class SpectrogramClassifier(SpectrogramModule):
         ## Initialization ##
 
         # Initialize attributes
-        self.log_interval = log_interval
+        if log_interval is None:
+            log_interval = getattr(self.model_logger, "log_interval", 50)
+        else:
+            warnings.warn(
+                "train(log_interval=...) is deprecated; set model.logger.log_interval instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        self.log_interval = _validate_log_interval(log_interval)
         self.save_interval = save_interval
         self.save_path = save_path
 
-        # Initialize Weights and Biases (wandb) logging ###
-        if wandb_session is not None:
-            # update the run config with information about the model
-            wandb_session.config.update(self._generate_wandb_config())
-
-            # update the run config with training parameters
-            wandb_session.config.update(
+        logger = self.model_logger
+        if logger is not None:
+            logger.update_config(
                 dict(
                     steps=steps,
                     batch_size=batch_size,
                     num_workers=num_workers,
-                    lr_sheculer_params=self.lr_scheduler_params,
+                    lr_scheduler_params=self.lr_scheduler_params,
                     optimizer_params=self.optimizer_params,
+                    log_interval=self.log_interval,
                     model_save_path=Path(save_path).resolve(),
                 )
             )
 
-            # use wandb.watch to log histograms of parameter and gradient values
-            # value of None for log_freq means do not use wandb.watch()
-            log_freq = self.wandb_logging["watch_freq"]
-            if log_freq is not None:
-                wandb_session.watch(
-                    self.network,
-                    log="all",
-                    log_freq=log_freq,
-                    log_graph=(self.wandb_logging["log_graph"]),
-                )
-
-            # log tables of preprocessed samples
-            wandb_session.log(
-                {
-                    "training_samples": wandb_table(
-                        AudioFileDataset(
-                            train_df, self.preprocessor, bypass_augmentations=False
-                        ),
-                        self.wandb_logging["n_preview_samples"],
-                    ),
-                    "training_samples_no_aug": wandb_table(
-                        AudioFileDataset(
-                            train_df, self.preprocessor, bypass_augmentations=True
-                        ),
-                        self.wandb_logging["n_preview_samples"],
-                    ),
-                }
+            logger.log_samples(
+                "training_samples",
+                AudioFileDataset(
+                    train_df,
+                    self.preprocessor,
+                    audio_root=audio_root,
+                    bypass_augmentations=False,
+                ),
+            )
+            logger.log_samples(
+                "training_samples_no_aug",
+                AudioFileDataset(
+                    train_df,
+                    self.preprocessor,
+                    audio_root=audio_root,
+                    bypass_augmentations=True,
+                ),
             )
             if validation_df is not None:
-                wandb_session.log(
-                    {
-                        "validation_samples": wandb_table(
-                            AudioFileDataset(
-                                validation_df,
-                                self.preprocessor,
-                                bypass_augmentations=True,
-                            ),
-                            self.wandb_logging["n_preview_samples"],
-                        )
-                    },
+                logger.log_samples(
+                    "validation_samples",
+                    AudioFileDataset(
+                        validation_df,
+                        self.preprocessor,
+                        audio_root=audio_root,
+                        bypass_augmentations=True,
+                    ),
                 )
 
         # Move network to device
@@ -1471,12 +1392,12 @@ class SpectrogramClassifier(SpectrogramModule):
                 # compute and reset TorchMetrics for training set
                 self.train_metrics[self.current_step] = self.eval()
 
-                if wandb_session is not None:
-                    wandb_session.log({"loss": loss.item()})
-                    wandb_session.log(
-                        {"training": self.train_metrics[self.current_step]}
-                    )
-                    wandb_session.log({"step": self.current_step})
+                self._log_metrics({"loss": loss.item()}, step=self.current_step)
+                self._log_metrics(
+                    {"training": self.train_metrics[self.current_step]},
+                    step=self.current_step,
+                )
+                self._log_metrics({"step": self.current_step}, step=self.current_step)
 
             #### Validation ###
             if step % validation_interval == 0:
@@ -1492,10 +1413,13 @@ class SpectrogramClassifier(SpectrogramModule):
                     )
                     self.valid_metrics[self.current_step] = val_metrics
                     score = val_metrics[self.score_metric]  # overall score
-                    if wandb_session is not None:
-                        wandb_session.log({"validation": val_metrics})
+                    self._log_metrics(
+                        {"validation": val_metrics}, step=self.current_step
+                    )
                 else:
                     # Get overall score from training metrics if no validation_df given
+                    if self.current_step not in self.train_metrics:
+                        self.train_metrics[self.current_step] = self.eval()
                     score = self.train_metrics[self.current_step][self.score_metric]
 
                 stop_early = self._check_early_stopping(score, step)
@@ -1619,7 +1543,7 @@ class SpectrogramClassifier(SpectrogramModule):
 
         Args:
             path: file path for saved model object
-            save_hooks: retain forward and backward hooks on modules
+            save_hooks: retain forward and backward hooks on modules and parameters
                 [default: False] Note: True can cause issues when using
                 wandb.watch()
             pickle: if True, saves the entire model object using torch.save()
@@ -1637,17 +1561,17 @@ class SpectrogramClassifier(SpectrogramModule):
         """
         os.makedirs(Path(path).parent, exist_ok=True)
 
-        model_copy = copy.deepcopy(self)
-
-        if not save_hooks:
-            # remove all forward and backward hooks on network.modules()
-            from collections import OrderedDict
-
-            for m in model_copy.network.modules():
-                m._forward_hooks = OrderedDict()
-                m._backward_hooks = OrderedDict()
-
         if pickle:
+            # The pickled copy must not retain a live logger, trainer lifecycle,
+            # or W&B hooks. The shallow copy is detached before deep-copying so
+            # callback objects are not copied from the caller's logger.
+            model_copy = copy.copy(self)
+            model_copy.model_logger = None
+            model_copy.__dict__.pop("_logger_operation_active", None)
+            model_copy = copy.deepcopy(model_copy)
+            if not save_hooks:
+                _clear_model_hooks(model_copy)
+
             # save a pickled model object; may not work across environments / opso versions
             try:
                 torch.save(model_copy, path)
@@ -1657,6 +1581,7 @@ class SpectrogramClassifier(SpectrogramModule):
                     object."""
                 if error == "warn":
                     warnings.warn(msg)
+                    self.save(path, save_hooks=save_hooks, pickle=False, error="raise")
                 elif error == "ignore":
                     return
                 else:  # raise or any other value
@@ -1766,13 +1691,15 @@ class SpectrogramClassifier(SpectrogramModule):
             torch.load(path, map_location=self.device), strict=strict
         )
 
+    @logger_lifecycle("predict")
     def __call__(
         self,
         dataloader,
-        wandb_session=None,
         progress_bar=True,
         targets=None,
         avgpool_intermediates=True,
+        *,
+        wandb_session=None,
     ):
         """Run inference on a dataloader, generating scores for each sample
 
@@ -1786,7 +1713,7 @@ class SpectrogramClassifier(SpectrogramModule):
         Args:
             dataloader: DataLoader object to create samples, e.g. from .predict_dataloader()
                 Note: expects list of AudioSample objects, not (tensors, labels)
-            wandb_session: a wandb session to log progress to (e.g. return value of wandb.init())
+            wandb_session: deprecated compatibility alias for the model logger.
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             targets: list of layers to return outputs from. Default [None] will return final outputs
                 with key self.class_outputs_key
@@ -1816,7 +1743,7 @@ class SpectrogramClassifier(SpectrogramModule):
 
         # initialize outputs dictionary
         targets = [] if targets is None else targets
-        outs = {k: [] for k in targets}
+        outs: dict[Any, Any] = {k: [] for k in targets}
 
         # by default, SafeAudioDataloader drops samples that fail to preprocess. Here, we opt
         # in to receiving them because we return a row of output for every sample
@@ -1843,14 +1770,14 @@ class SpectrogramClassifier(SpectrogramModule):
             # TODO: subset to desired target outputs?
             for k, v in batch_outs.items():
                 outs[k].append(v)  # store outputs for this batch
-            if wandb_session is not None:
-                wandb_session.log(
-                    {
-                        "progress": i / len(dataloader),
-                        "completed_batches": i,
-                        "total_batches": len(dataloader),
-                    }
-                )
+            self._log_metrics(
+                {
+                    "progress": i / len(dataloader),
+                    "completed_batches": i,
+                    "total_batches": len(dataloader),
+                },
+                step=i,
+            )
 
         # aggregate across all batches, adding rows of nan for samples that failed to preprocess
         if len(is_valid) > 0:
@@ -1863,6 +1790,7 @@ class SpectrogramClassifier(SpectrogramModule):
                     outs[k] = np.full((len(is_valid), n_cols), np.nan)
         return outs
 
+    @logger_lifecycle("predict")
     def embed_to_hoplite_db(
         self,
         samples,
@@ -1871,7 +1799,6 @@ class SpectrogramClassifier(SpectrogramModule):
         project=None,
         file_to_datetime=None,
         target_layer=None,
-        wandb_session=None,
         progress_bar=True,
         audio_root=None,
         embedding_exists_mode="skip",  # skip, error, add
@@ -1879,6 +1806,8 @@ class SpectrogramClassifier(SpectrogramModule):
         overflow_mode="warn",
         embedding_dim=None,
         strict_matching=False,
+        *,
+        wandb_session=None,
         **dataloader_kwargs,
     ):
         """Run inference on a dataloader, saving 1D outputs of target_layer to a hoplite database
@@ -1909,7 +1838,7 @@ class SpectrogramClassifier(SpectrogramModule):
                 have a default target layer. See pytorch_grad_cam docs for suggestions.
                 Note: if multiple layers are provided, the activations are merged across
                     layers (rather than returning separate activations per layer)
-            wandb_session: a wandb session to log progress to (e.g. return value of wandb.init())
+            wandb_session: deprecated compatibility alias for the model logger.
             progress_bar: bool, if True, shows a progress bar with tqdm [default: True]
             audio_root: the root directory for relative paths to audio files
             embedding_exists_mode: str, behavior when an embedding already exists for a given
@@ -2079,14 +2008,14 @@ class SpectrogramClassifier(SpectrogramModule):
             # committing is relatively slow, but we don't want to lose progress if interrupted
             if (i + 1) % commit_frequency_batches == 0:
                 db.commit()
-            if wandb_session is not None:
-                wandb_session.log(
-                    {
-                        "progress": i / len(dataloader),
-                        "completed_batches": i,
-                        "total_batches": len(dataloader),
-                    }
-                )
+            self._log_metrics(
+                {
+                    "progress": i / len(dataloader),
+                    "completed_batches": i,
+                    "total_batches": len(dataloader),
+                },
+                step=i,
+            )
         # end of batch loop
 
         # commit any remaining uncommited db entries!

@@ -182,7 +182,7 @@ def normalize_index_to_tuples(idx, rounding_precision=6):
     return [
         (
             # ignore non-relevant Path differences like // vs /
-            str(Path(t[0])),
+            Path(t[0]).as_posix(),
             # round numeric start/end times
             round(float(t[1]), rounding_precision),
             round(float(t[2]), rounding_precision),
@@ -195,9 +195,9 @@ def normalize_windows_to_tuples(windows, rounding_precision=6):
     """helper function to convert list of hoplite windows to list of (filename, start_time, end_time) tuples"""
     return [
         (
-            str(Path(w.filename)),
-            round(float(w.offsets[0]), 6),
-            round(float(w.offsets[1]), 6),
+            Path(w.filename).as_posix(),
+            round(float(w.offsets[0]), rounding_precision),
+            round(float(w.offsets[1]), rounding_precision),
         )
         for w in windows
     ]
@@ -726,13 +726,6 @@ def similarity_search_hoplite_db(
             - "query": dictionary with query metadata
             - "results": list of dictionaries with metadata for each retrieved sample
     """
-    try:
-        from perch_hoplite.db import brutalism, score_functions, search_results
-    except ImportError as e:
-        raise ImportError(
-            "hoplite is not installed. Please install hoplite to use this feature."
-        ) from e
-
     if search_kwargs is None:
         search_kwargs = {}
 
@@ -745,6 +738,13 @@ def similarity_search_hoplite_db(
             raise NotImplementedError(
                 "target_score is only implemented for exact_search=True"
             )
+
+    try:
+        from perch_hoplite.db import brutalism, score_functions, search_results
+    except ImportError as e:
+        raise ImportError(
+            "hoplite is not installed. Please install hoplite to use this feature."
+        ) from e
 
     query_embedding = query_embedding.astype(db.get_embedding_dtype())
     if exact_search:
