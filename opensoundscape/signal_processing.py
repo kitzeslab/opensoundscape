@@ -573,7 +573,7 @@ def cc2d(primary_spec, ref_spec): #Alice addition
 
     # 2D cross-correlation
     corr_fast = fftconvolve(S1_norm, S2_norm[::-1, ::-1], mode='full') # We flip both axes in S2n[::-1, ::-1] because convolution flips both axes, which when combined with the input corresponds to cross-correlation.
-    # corr_fast = fftconvolve(S1n, S2n[:, ::-1], mode='full') # this option only flips time if frequency content is aligned (no shift along frequency bins) 
+    # corr_fast = fftconvolve(S1_norm, S2_norm[:, ::-1], mode='full') # this option only flips time if frequency content is aligned (no shift along frequency bins), and did not perform well
     # corr = signal.correlate2d(S1_norm, S2_norm, mode="full") # slow method
 
     return corr_fast
@@ -635,17 +635,9 @@ def tdoa(
             f"max_delay cannot be longer than 1/2 the signal. max_delay is {max_delay} seconds, signal is {audio_len} seconds long."
         )
     # trim the primary signal to just the central part
-    start = int(max_delay * sample_rate) # AM: recreates the 0 start bc the input in spatial_event is: self.receiver_start_time_offsets[index] - self.max_delay
+    start = int(max_delay * sample_rate)
     end = int(len(reference_signal) - max_delay * sample_rate)
-    ##### Alice comments - need to check:
-    ##### SINCE THE SIGNALS NEED TO BE THE SAME LENGTH, ##########
-    ##### THIS ISN'T CLIPPING IT TO THE CENTRAL PART...RIGHT? ####
-    ##### og_start = offset - max_delay
-    ##### og_len = duration + 2 * max_delay
-    ##### og_end = offset - max_delay + duration + 2 * max_delay = offset + duration + max_delay
-    ##### new_start = max_delay
-    ##### new_end = ref_len - max_delay = duration + 2 * max_delay - max_delay = duration + max_delay
-    ##### new_len = duration + max_delay - max_delay = duration...
+
     signal = signal[start:end]
 
     # compute the generalized cross correlation between the signals
@@ -702,39 +694,21 @@ def tdoa_cc2d(
     ref_spec = Spectrogram.from_audio(ref_flt, window_type=window_type, window_samples=window_samples, overlap_samples=overlap_samples)
     ref_spec = ref_spec.bandpass(bandpass_min,bandpass_max)
 
-    # get (true?) sample rate
+    # get sample rate
     sr = ref_flt.sample_rate # gotten in spatial event already
 
     # compute the 2-dimensional cross correlation between the spectra
     corr_fast = cc2d(primary_spec=primary_spec, ref_spec=ref_spec)
 
-    ### below, a failed attempt to constrain to the valid region - may go back and reattempt ###
-    # filter to only the 'valid' part of the cross correlation, where the signals overlap fully
-    # 2D case: only trim time axis (axis=1)
-    # print(len(primary_audio.samples))
-    # corr_fast = corr_fast[:, len(primary_audio.samples)-1 : -len(primary_audio.samples)+1]
-    ### this attempt didn't work ###
-
     # Locate peak
     x_peak = np.unravel_index(np.argmax(corr_fast), corr_fast.shape)[1]
 
-    ####  TESTING   ####
     if cc2d_collapse == True:
         # Collapsed-frequency correlation
-        corr_time = corr_fast.sum(axis=0) # this gives poorer results compared to full 2D, but it may be useful for assessing peak uncertainty
+        corr_time = corr_fast.sum(axis=0) # this tends to align poorer than full 2D, but it may be useful for assessing peak uncertainty
         x_peak = np.argmax(corr_time)
-    ####  TESTING   ####
 
-    x_off = x_peak - corr_fast.shape[1] // 2 #the peak may be shifted incorrectly here!
-
-    # ####  TESTING   ####
-    # # Possibly need to adjust for time zero position -- don't think so.
-    # x_peak = np.argmax(corr_fast, axis=None) % corr_fast.shape[1]
-    # time_zero = S2.shape[1] - 1
-    # x_off = x_peak - time_zero
-    # tdoa = x_off * hop_time
-    # I don't think we want this bc I checked with itself.
-    # ####  TESTING   ####
+    x_off = x_peak - corr_fast.shape[1] // 2
 
     # Compute time delay (TDOA)
     hop_time = (window_samples - overlap_samples) / sr
@@ -743,10 +717,8 @@ def tdoa_cc2d(
     # Find max correlation value and its index
     cc_max = np.max(corr_fast)
 
-    ####  TESTING   #### this goes with the collapsed-frequency correlation above ###
     if cc2d_collapse == True:
         cc_max = corr_time[x_peak]
-    ####  TESTING   ####
 
     if return_trace:
         return tdoa, cc_max, corr_fast

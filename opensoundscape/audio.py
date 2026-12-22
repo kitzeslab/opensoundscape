@@ -202,7 +202,7 @@ class Audio:
         start_timestamp=None,
         out_of_bounds_mode="warn",
         ################
-        barlt=False, #Alice added. warning that this does not work on models built with normal opso build
+        barlt=False, #Alice added. Warning that it will cause models built with other versions of opso to fail on loading
         ################
     ):
         """Load audio from files
@@ -1763,7 +1763,8 @@ def _audio_from_file_handler(
         offset = 0
 
     #########################################################
-    #modify offset based on true vs nominal sample_rate
+    #for BAR-LT files
+    #modify offset based on true vs nominal sample_rate 
 
     if barlt == True:
         old_offset = offset #true offset, as given

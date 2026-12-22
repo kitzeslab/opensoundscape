@@ -110,12 +110,11 @@ class SpatialEvent:
         self.class_name = class_name
         self.receiver_start_time_offsets = receiver_start_time_offsets
 
-        # Alice added - Test disabling max_delay - not needed for cc2d, may need to reactivate for 1D cc
         # Verify that max_delay is not longer than the duration of the audio and raise a value error if it is
-        # if self.max_delay >= self.duration:
-        #     raise ValueError(
-        #         f"max_delay ({self.max_delay}) is longer than duration ({self.duration}) of audio clips."
-        #     )
+        if self.max_delay >= self.duration:
+            raise ValueError(
+                f"max_delay ({self.max_delay}) is longer than duration ({self.duration}) of audio clips."
+            )
 
         # computed attributes
         self.tdoas = None  # time delay at each receiver
